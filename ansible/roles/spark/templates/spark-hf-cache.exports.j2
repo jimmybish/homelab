@@ -1,0 +1,11 @@
+# Managed by Ansible (spark role)
+{% set ns = namespace(peer_ips=[]) %}
+{% for peer, ifaces in spark_cx7_interfaces.items() %}
+{% if peer != inventory_hostname and spark_cx7_nfs_interface in ifaces %}
+{% set _ = ns.peer_ips.append(ifaces[spark_cx7_nfs_interface].split('/') | first) %}
+{% endif %}
+{% endfor %}
+{% if ns.peer_ips | length > 0 %}
+{{ spark_hf_nfs_export_root }} {{ ns.peer_ips | map('regex_replace', '$', '(ro,no_subtree_check,root_squash,crossmnt)') | join(' ') }}
+{{ spark_hf_nfs_export_root }}/hub {{ ns.peer_ips | map('regex_replace', '$', '(ro,no_subtree_check,root_squash)') | join(' ') }}
+{% endif %}

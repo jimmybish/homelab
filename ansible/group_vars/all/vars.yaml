@@ -9,10 +9,16 @@
 # My linux account, created as part of cloud-init.
 owning_user: "jimmy"
 
-# Default SSH user for all hosts
-ansible_user: "virtuajimmy"
+# My linux account on DGX Spark hosts.
+spark_owner_user: "jimmybish"
 
-ansible_ssh_private_key_file: "~/.ssh/virtuajimmy"
+# Dedicated AI-agent / Ansible SSH user provisioned on managed hosts.
+agent_user: "virtuajimmy"
+
+# Default SSH user for all hosts (may be overridden with -e ansible_user=<build_user> during add-host.sh bootstrap).
+ansible_user: "{{ agent_user }}"
+
+ansible_ssh_private_key_file: "~/.ssh/{{ agent_user }}"
 
 # Service account created for Docker under the docker role
 docker_user_puid: "2001"
@@ -44,7 +50,7 @@ qnap_ansible_pass: !vault |
           6237393039353462620a623461303530626332666663363762616163633631396634643638383833
           64376331396231333662383465343032666264316362366663353737356333353766
 
-n8n_copilot_mgmt_user: "virtuajimmy"
+n8n_copilot_mgmt_user: "{{ agent_user }}"
 
 # --------------------------------------------------------------------------
 # Time & location, TLS & domains

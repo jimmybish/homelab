@@ -1,0 +1,430 @@
+---
+# Tasks for Spark OS configuration
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  become: true
+
+- name: Check for incomplete package configuration
+  ansible.builtin.command:
+    cmd: dpkg --audit
+  register: spark_dpkg_audit
+  changed_when: false
+  check_mode: false
+  when: ansible_os_family == "Debian"
+
+- name: Repair broken apt dependencies # noqa command-instead-of-module
+  ansible.builtin.command:
+    cmd: >-
+      apt-get -y
+      -o Dpkg::Options::=--force-confdef
+      -o Dpkg::Options::=--force-confold
+      --fix-broken install
+  changed_when: true
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  when:
+    - ansible_os_family == "Debian"
+    - spark_dpkg_audit.stdout | trim | length > 0
+
+- name: Ensure UFW is installed
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Set UFW default incoming policy to deny
+  community.general.ufw:
+    direction: incoming
+    policy: deny
+  when: ansible_os_family == "Debian"
+
+- name: Set UFW default outgoing policy to allow
+  community.general.ufw:
+    direction: outgoing
+    policy: allow
+  when: ansible_os_family == "Debian"
+
+- name: Allow SSH through UFW
+  community.general.ufw:
+    rule: allow
+    name: OpenSSH
+  when: ansible_os_family == "Debian"
+
+- name: Allow Node Exporter port through UFW
+  community.general.ufw:
+    rule: allow
+    port: "{{ spark_node_exporter_port }}"
+    proto: tcp
+  when: ansible_os_family == "Debian"
+
+- name: Allow peer Spark traffic on ConnectX-7 interfaces through UFW
+  community.general.ufw:
+    rule: allow
+    direction: in
+    interface: "{{ item.interface }}"
+    from_ip: "{{ item.peer_ip }}"
+  vars:
+    spark_cx7_peer_rules: >-
+      {%- set ns = namespace(rules=[]) -%}
+      {%- set local_ifaces = spark_cx7_interfaces.get(inventory_hostname, {}) -%}
+      {%- for peer, ifaces in spark_cx7_interfaces.items() -%}
+        {%- if peer != inventory_hostname -%}
+          {%- for iface, cidr in ifaces.items() -%}
+            {%- if iface in local_ifaces -%}
+              {%- set _ = ns.rules.append({
+                'peer': peer,
+                'interface': iface,
+                'peer_ip': cidr.split('/') | first
+              }) -%}
+            {%- endif -%}
+          {%- endfor -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ ns.rules | to_json }}
+  loop: "{{ spark_cx7_peer_rules | from_json }}"
+  loop_control:
+    label: "{{ item.peer }} {{ item.interface }} from {{ item.peer_ip }}"
+  when:
+    - ansible_os_family == "Debian"
+    - (spark_cx7_peer_rules | from_json) | length > 0
+  tags:
+    - spark_firewall
+
+- name: Allow TensorFold API port through UFW
+  community.general.ufw:
+    rule: allow
+    port: "{{ spark_tensorfold_api_port }}"
+    proto: tcp
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_firewall
+
+- name: Enable UFW
+  community.general.ufw:
+    state: enabled
+  when: ansible_os_family == "Debian"
+
+- name: Ensure fail2ban is installed
+  ansible.builtin.apt:
+    name: fail2ban
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Ensure fail2ban is started and enabled
+  ansible.builtin.service:
+    name: fail2ban
+    state: started
+    enabled: true
+  when: ansible_os_family == "Debian"
+
+- name: Harden SSH - Disable root login
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: '^PermitRootLogin'
+    line: 'PermitRootLogin no'
+    state: present
+    create: true
+    mode: '0644'
+  notify: Restart SSH
+  when: ansible_os_family == "Debian"
+  become: true
+
+- name: Harden SSH - Disable password authentication
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: '^PasswordAuthentication'
+    line: 'PasswordAuthentication no'
+    state: present
+    create: true
+    mode: '0644'
+  notify: Restart SSH
+  when: ansible_os_family == "Debian"
+
+- name: Harden SSH - Allow only key-based authentication
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: '^ChallengeResponseAuthentication'
+    line: 'ChallengeResponseAuthentication no'
+    state: present
+    create: true
+    mode: '0644'
+  notify: Restart SSH
+  when: ansible_os_family == "Debian"
+
+- name: Create agent user {{ agent_user }}
+  ansible.builtin.user:
+    name: "{{ agent_user }}"
+    uid: "{{ spark_agent_uid }}"
+    shell: /bin/bash
+    groups: sudo
+    append: true
+    create_home: true
+    state: present
+  when: ansible_os_family == "Debian"
+  tags:
+    - agent_user
+
+- name: Ensure .ssh directory exists for {{ agent_user }}
+  ansible.builtin.file:
+    path: "/home/{{ agent_user }}/.ssh"
+    state: directory
+    owner: "{{ agent_user }}"
+    group: "{{ agent_user }}"
+    mode: '0700'
+  when: ansible_os_family == "Debian"
+  tags:
+    - agent_user
+
+- name: Install authorized keys for {{ agent_user }}
+  ansible.builtin.template:
+    src: agent_authorized_keys.j2
+    dest: "/home/{{ agent_user }}/.ssh/authorized_keys"
+    owner: "{{ agent_user }}"
+    group: "{{ agent_user }}"
+    mode: '0600'
+  when: ansible_os_family == "Debian"
+  tags:
+    - agent_user
+
+- name: Grant passwordless sudo to {{ agent_user }}
+  ansible.builtin.copy:
+    content: "{{ agent_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    dest: "/etc/sudoers.d/{{ agent_user }}"
+    owner: root
+    group: root
+    mode: '0440'
+    validate: 'visudo -cf %s'
+  when: ansible_os_family == "Debian"
+  tags:
+    - agent_user
+
+- name: Copy Ansible SSH private key
+  ansible.builtin.copy:
+    src: "{{ lookup('env', 'HOME') }}{{ ansible_ssh_private_key_file | regex_replace('^~', '') }}"
+    dest: "/home/{{ agent_user }}{{ ansible_ssh_private_key_file | regex_replace('^~', '') }}"
+    owner: "{{ agent_user }}"
+    group: "{{ agent_user }}"
+    mode: '0600'
+  no_log: true
+  when: ansible_os_family == "Debian"
+
+- name: Create SSH config file
+  ansible.builtin.blockinfile:
+    path: "/home/{{ agent_user }}/.ssh/config"
+    create: true
+    owner: "{{ agent_user }}"
+    group: "{{ agent_user }}"
+    mode: '0600'
+    block: |
+      Host *
+        User {{ agent_user }}
+        AddKeysToAgent yes
+        IdentityFile {{ ansible_ssh_private_key_file }}
+  when: ansible_os_family == "Debian"
+
+- name: Set timezone
+  community.general.timezone:
+    name: "{{ timezone }}"
+  when: ansible_os_family == "Debian"
+
+- name: Configure locale
+  community.general.locale_gen:
+    name: "{{ locale_lang }}"
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Set system locale
+  ansible.builtin.lineinfile:
+    path: /etc/default/locale
+    regexp: '^LANG='
+    line: "LANG={{ locale_lang }}"
+    create: true
+    mode: '0644'
+  when: ansible_os_family == "Debian"
+
+- name: Remove ntp if present
+  ansible.builtin.apt:
+    name: ntp
+    state: absent
+    purge: true
+  when: ansible_os_family == "Debian"
+
+- name: Ensure chrony is installed
+  ansible.builtin.apt:
+    name: chrony
+    state: present
+  when: ansible_os_family == "Debian"
+
+- name: Deploy chrony configuration
+  ansible.builtin.template:
+    src: chrony.conf.j2
+    dest: /etc/chrony/chrony.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart chrony
+  when: ansible_os_family == "Debian"
+
+- name: Ensure chrony is started and enabled
+  ansible.builtin.service:
+    name: chrony
+    state: started
+    enabled: true
+  when: ansible_os_family == "Debian"
+
+# Spark ConnectX-7 direct-attach fabric (Netplan v2)
+- name: Configure ConnectX-7 network interfaces via Netplan
+  ansible.builtin.template:
+    src: 40-cx7.yaml.j2
+    dest: /etc/netplan/40-cx7.yaml
+    owner: root
+    group: root
+    mode: '0600'
+  notify: Apply netplan
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname in spark_cx7_interfaces
+    - spark_cx7_interfaces[inventory_hostname] | length > 0
+  tags:
+    - spark_network
+
+# Spark TensorFold prerequisites (rsync & read-only NFS Hugging Face cache)
+- name: Ensure rsync is installed
+  ansible.builtin.apt:
+    name: rsync
+    state: present
+  when: ansible_os_family == "Debian"
+  tags:
+    - spark_nfs
+
+- name: Ensure NFS server is installed on TensorFold head host
+  ansible.builtin.apt:
+    name: nfs-kernel-server
+    state: present
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_nfs
+
+- name: Ensure Hugging Face cache parent directory exists
+  ansible.builtin.file:
+    path: "/home/{{ spark_owner_user }}/.cache"
+    state: directory
+    owner: "{{ spark_owner_user }}"
+    group: "{{ spark_owner_user }}"
+    mode: '0755'
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_nfs
+
+- name: Ensure Hugging Face cache directory exists
+  ansible.builtin.file:
+    path: "{{ spark_hf_cache_path }}"
+    state: directory
+    owner: "{{ spark_owner_user }}"
+    group: "{{ spark_owner_user }}"
+    mode: '0700'
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_nfs
+
+- name: Ensure Hugging Face cache hub directory exists
+  ansible.builtin.file:
+    path: "{{ spark_hf_cache_path }}/hub"
+    state: directory
+    owner: "{{ spark_owner_user }}"
+    group: "{{ spark_owner_user }}"
+    mode: '0755'
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_nfs
+
+- name: Ensure Hugging Face NFS export root directory exists
+  ansible.builtin.file:
+    path: "{{ spark_hf_nfs_export_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_nfs
+
+- name: Ensure Hugging Face NFS export hub mountpoint exists
+  ansible.builtin.file:
+    path: "{{ spark_hf_nfs_export_root }}/hub"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+    - (spark_hf_nfs_export_root ~ '/hub') not in (ansible_mounts | default([]) | map(attribute='mount') | list)
+  tags:
+    - spark_nfs
+
+- name: Bind-mount Hugging Face hub cache read-only into NFS export root
+  ansible.posix.mount:
+    src: "{{ spark_hf_cache_path }}/hub"
+    path: "{{ spark_hf_nfs_export_root }}/hub"
+    fstype: none
+    opts: bind,ro
+    state: mounted
+  notify: Reload NFS exports
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_nfs
+
+- name: Ensure /etc/exports.d directory exists
+  ansible.builtin.file:
+    path: /etc/exports.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_nfs
+
+- name: Deploy NFS export for Hugging Face cache
+  ansible.builtin.template:
+    src: spark-hf-cache.exports.j2
+    dest: /etc/exports.d/spark-hf-cache.exports
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload NFS exports
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_nfs
+
+- name: Ensure NFS server is started and enabled on TensorFold head host
+  ansible.builtin.service:
+    name: nfs-kernel-server
+    state: started
+    enabled: true
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_nfs

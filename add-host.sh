@@ -94,7 +94,7 @@ cd "$ANSIBLE_DIR"
 
 echo
 echo "==> Bootstrapping virtuajimmy agent user on $HOST"
-ansible-playbook -i inventory.yaml deploy_agent_user.yaml \
+ansible-playbook -i inventory.yaml os_setup.yaml \
   --limit "$HOST" \
   --tags agent_user \
   --ask-become-pass \

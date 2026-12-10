@@ -6,9 +6,21 @@ alloy_node_exporter_mode: "standalone"
 
 docker_manage_installation: false
 
-vllm_sparkrun_inter_node_addresses:
-  sparky: "192.168.0.21"
-  nova: "192.168.0.22"
+# TensorFold head node (first host in the `spark` inventory group)
+spark_tensorfold_head_host: "{{ (groups['spark'] | default([])) | first | default('') }}"
+spark_tensorfold_api_port: 8888
+
+# ConnectX-7 direct-attach fabric between Spark hosts
+spark_cx7_mtu: 9000
+spark_cx7_nfs_interface: "enp1s0f1np1"
+spark_cx7_interfaces:
+  sparky:
+    enp1s0f1np1: "10.254.1.21/24"
+    enP2p1s0f1np1: "10.254.2.21/24"
+  nova:
+    enp1s0f1np1: "10.254.1.22/24"
+    enP2p1s0f1np1: "10.254.2.22/24"
+
 vllm_sparkrun_inter_node_ports:
   - "25000"
   - "46379"
