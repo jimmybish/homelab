@@ -14,14 +14,36 @@
         grafana_silence_comment: "Updating and rebooting Ubuntu hosts"
       run_once: true
 
-# Excludes `spark` (sparky, nova), `mgmt` (mgmt_hosts), and `hermes` (hermes_host) by default.
-# To update excluded hosts manually, pass --limit or -e update_ubuntu_hosts=...:
+# Excludes `spark` (sparky, nova), `mgmt_hosts` (mgmt), and `hermes_host` (hermes) by default.
+# Broad or negative --limit patterns (e.g. --limit '!mgmt', --limit '!docker-1',
+# --limit ubuntu, --limit all) keep protected hosts excluded.
+# To update excluded hosts manually, explicitly name a protected host or group in --limit
+# (e.g. --limit spark, --limit sparky, --limit mgmt, --limit hermes) or pass
+# -e update_ubuntu_hosts=...:
 #   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key --limit spark
+#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key --limit sparky
 #   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key --limit mgmt
 #   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key --limit hermes
-#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key -e update_ubuntu_hosts=hermes
+#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key -e update_ubuntu_hosts=ubuntu
 - name: Update, upgrade, and reboot all Ubuntu hosts
-  hosts: "{{ update_ubuntu_hosts | default('ubuntu' if ansible_limit is defined else 'ubuntu:!spark:!mgmt_hosts:!hermes_host') }}"
+  hosts: >-
+    {%- if update_ubuntu_hosts is defined -%}
+      {{ update_ubuntu_hosts }}
+    {%- else -%}
+      {%- set tokens = (ansible_limit | default('') | regex_replace('[,:;]', ' ')).split() | reject('match', '^[!&]') | list -%}
+      {%- set protected = [
+        ('spark', ['spark'] + (groups['spark'] | default([]))),
+        ('mgmt_hosts', ['mgmt_hosts'] + (groups['mgmt_hosts'] | default([]))),
+        ('hermes_host', ['hermes_host'] + (groups['hermes_host'] | default([]))),
+      ] -%}
+      {%- set ns = namespace(parts=['ubuntu']) -%}
+      {%- for grp, names in protected -%}
+        {%- if (tokens | intersect(names) | length) == 0 -%}
+          {%- set _ = ns.parts.append('!' ~ grp) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ ns.parts | join(':') }}
+    {%- endif -%}
   become: true
   serial: 1
 

@@ -155,39 +155,6 @@
   notify: Restart SSH
   when: ansible_os_family == "Debian"
 
-- name: Ensure .ssh directory exists for {{ agent_user }}
-  ansible.builtin.file:
-    path: "/home/{{ agent_user }}/.ssh"
-    state: directory
-    owner: "{{ agent_user }}"
-    group: "{{ agent_user }}"
-    mode: '0700'
-  when: ansible_os_family == "Debian"
-
-- name: Copy Ansible SSH private key
-  ansible.builtin.copy:
-    src: "{{ lookup('env', 'HOME') }}{{ ansible_ssh_private_key_file | regex_replace('^~', '') }}"
-    dest: "/home/{{ agent_user }}{{ ansible_ssh_private_key_file | regex_replace('^~', '') }}"
-    owner: "{{ agent_user }}"
-    group: "{{ agent_user }}"
-    mode: '0600'
-  no_log: true
-  when: ansible_os_family == "Debian"
-
-- name: Create SSH config file
-  ansible.builtin.blockinfile:
-    path: "/home/{{ agent_user }}/.ssh/config"
-    create: true
-    owner: "{{ agent_user }}"
-    group: "{{ agent_user }}"
-    mode: '0600'
-    block: |
-      Host *
-        User {{ agent_user }}
-        AddKeysToAgent yes
-        IdentityFile {{ ansible_ssh_private_key_file }}
-  when: ansible_os_family == "Debian"
-
 - name: Create agent user {{ agent_user }}
   ansible.builtin.user:
     name: "{{ agent_user }}"
@@ -234,6 +201,30 @@
   when: ansible_os_family == "Debian"
   tags:
     - agent_user
+
+- name: Copy Ansible SSH private key
+  ansible.builtin.copy:
+    src: "{{ lookup('env', 'HOME') }}{{ ansible_ssh_private_key_file | regex_replace('^~', '') }}"
+    dest: "/home/{{ agent_user }}{{ ansible_ssh_private_key_file | regex_replace('^~', '') }}"
+    owner: "{{ agent_user }}"
+    group: "{{ agent_user }}"
+    mode: '0600'
+  no_log: true
+  when: ansible_os_family == "Debian"
+
+- name: Create SSH config file
+  ansible.builtin.blockinfile:
+    path: "/home/{{ agent_user }}/.ssh/config"
+    create: true
+    owner: "{{ agent_user }}"
+    group: "{{ agent_user }}"
+    mode: '0600'
+    block: |
+      Host *
+        User {{ agent_user }}
+        AddKeysToAgent yes
+        IdentityFile {{ ansible_ssh_private_key_file }}
+  when: ansible_os_family == "Debian"
 
 - name: Set timezone
   community.general.timezone:
