@@ -337,6 +337,60 @@
   tags:
     - spark_nfs
 
+- name: Ensure Hugging Face cache hub directory exists
+  ansible.builtin.file:
+    path: "{{ spark_hf_cache_path }}/hub"
+    state: directory
+    owner: "{{ spark_owner_user }}"
+    group: "{{ spark_owner_user }}"
+    mode: '0755'
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_nfs
+
+- name: Ensure Hugging Face NFS export root directory exists
+  ansible.builtin.file:
+    path: "{{ spark_hf_nfs_export_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_nfs
+
+- name: Ensure Hugging Face NFS export hub mountpoint exists
+  ansible.builtin.file:
+    path: "{{ spark_hf_nfs_export_root }}/hub"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+    - (spark_hf_nfs_export_root ~ '/hub') not in (ansible_mounts | default([]) | map(attribute='mount') | list)
+  tags:
+    - spark_nfs
+
+- name: Bind-mount Hugging Face hub cache read-only into NFS export root
+  ansible.posix.mount:
+    src: "{{ spark_hf_cache_path }}/hub"
+    path: "{{ spark_hf_nfs_export_root }}/hub"
+    fstype: none
+    opts: bind,ro
+    state: mounted
+  notify: Reload NFS exports
+  when:
+    - ansible_os_family == "Debian"
+    - inventory_hostname == spark_tensorfold_head_host
+  tags:
+    - spark_nfs
+
 - name: Ensure /etc/exports.d directory exists
   ansible.builtin.file:
     path: /etc/exports.d

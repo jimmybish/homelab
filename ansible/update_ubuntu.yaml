@@ -31,15 +31,14 @@
       {{ update_ubuntu_hosts }}
     {%- else -%}
       {%- set tokens = (ansible_limit | default('') | regex_replace('[,:;]', ' ')).split() | reject('match', '^[!&]') | list -%}
-      {%- set protected = [
-        ('spark', ['spark'] + (groups['spark'] | default([]))),
-        ('mgmt_hosts', ['mgmt_hosts'] + (groups['mgmt_hosts'] | default([]))),
-        ('hermes_host', ['hermes_host'] + (groups['hermes_host'] | default([]))),
-      ] -%}
       {%- set ns = namespace(parts=['ubuntu']) -%}
-      {%- for grp, names in protected -%}
-        {%- if (tokens | intersect(names) | length) == 0 -%}
-          {%- set _ = ns.parts.append('!' ~ grp) -%}
+      {%- for grp in ['spark', 'mgmt_hosts', 'hermes_host'] -%}
+        {%- if grp not in tokens -%}
+          {%- for host in (groups[grp] | default([])) -%}
+            {%- if host not in tokens -%}
+              {%- set _ = ns.parts.append('!' ~ host) -%}
+            {%- endif -%}
+          {%- endfor -%}
         {%- endif -%}
       {%- endfor -%}
       {{ ns.parts | join(':') }}

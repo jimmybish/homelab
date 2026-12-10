@@ -6,5 +6,6 @@
 {% endif %}
 {% endfor %}
 {% if ns.peer_ips | length > 0 %}
-{{ spark_hf_cache_path }} {{ ns.peer_ips | map('regex_replace', '$', '(ro,no_subtree_check,all_squash,anonuid=' ~ spark_owner_uid ~ ',anongid=' ~ spark_owner_gid ~ ')') | join(' ') }}
+{{ spark_hf_nfs_export_root }} {{ ns.peer_ips | map('regex_replace', '$', '(ro,no_subtree_check,root_squash,crossmnt)') | join(' ') }}
+{{ spark_hf_nfs_export_root }}/hub {{ ns.peer_ips | map('regex_replace', '$', '(ro,no_subtree_check,root_squash)') | join(' ') }}
 {% endif %}

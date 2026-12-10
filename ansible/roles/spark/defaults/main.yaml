@@ -6,9 +6,11 @@
 spark_agent_extra_authorized_keys: []
 
 # Interactive Linux account on Spark hosts (spark_owner_user is defined in group_vars/all/vars.yaml).
-spark_owner_uid: 1000
-spark_owner_gid: 1000
 spark_hf_cache_path: "/home/{{ spark_owner_user }}/.cache/huggingface"
+# Isolated NFS export root exposing only `hub/` via read-only bind mount so
+# ~/.cache/huggingface/token and stored_tokens are never inside the NFS export.
+# TensorFold clients should set NFS_PATH=/srv/spark-hf-cache.
+spark_hf_nfs_export_root: "/srv/spark-hf-cache"
 
 # ConnectX-7 direct-attach fabric configuration (overridden in group_vars/spark/vars.yaml).
 spark_cx7_mtu: 9000
