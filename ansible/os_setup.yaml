@@ -1,9 +1,16 @@
 ---
 - name: Initial OS Configuration
-  hosts: ubuntu:debian
+  hosts: ubuntu:debian:!spark
   become: true
   roles:
     - os_configure
+    - docker
+
+- name: Configure Spark hosts
+  hosts: spark
+  become: true
+  roles:
+    - spark
     - docker
 
 - name: Deploy Alloy

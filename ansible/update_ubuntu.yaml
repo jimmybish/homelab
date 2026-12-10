@@ -14,8 +14,14 @@
         grafana_silence_comment: "Updating and rebooting Ubuntu hosts"
       run_once: true
 
+# Excludes `spark` (sparky, nova), `mgmt` (mgmt_hosts), and `hermes` (hermes_host) by default.
+# To update excluded hosts manually, pass --limit or -e update_ubuntu_hosts=...:
+#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key --limit spark
+#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key --limit mgmt
+#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key --limit hermes
+#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key -e update_ubuntu_hosts=hermes
 - name: Update, upgrade, and reboot all Ubuntu hosts
-  hosts: "ubuntu"
+  hosts: "{{ update_ubuntu_hosts | default('ubuntu' if ansible_limit is defined else 'ubuntu:!spark:!mgmt_hosts:!hermes_host') }}"
   become: true
   serial: 1
 

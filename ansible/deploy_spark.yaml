@@ -1,0 +1,7 @@
+---
+- name: Configure Spark hosts
+  hosts: spark
+  become: true
+  roles:
+    - spark
+    - docker

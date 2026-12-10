@@ -1,0 +1,20 @@
+---
+# Role defaults (lowest precedence) so they can be overridden per host/group
+# via inventory group_vars or host_vars.
+
+# Additional public keys authorised for the agent user on specific Spark hosts.
+spark_agent_extra_authorized_keys: []
+
+# Interactive Linux account on Spark hosts (spark_owner_user is defined in group_vars/all/vars.yaml).
+spark_owner_uid: 1000
+spark_owner_gid: 1000
+spark_hf_cache_path: "/home/{{ spark_owner_user }}/.cache/huggingface"
+
+# ConnectX-7 direct-attach fabric configuration (overridden in group_vars/spark/vars.yaml).
+spark_cx7_mtu: 9000
+spark_cx7_interfaces: {}
+spark_cx7_nfs_interface: "enp1s0f1np1"
+
+# TensorFold head host (first host in the `spark` inventory group) and API port.
+spark_tensorfold_head_host: "{{ (groups['spark'] | default([])) | first | default('') }}"
+spark_tensorfold_api_port: 8888

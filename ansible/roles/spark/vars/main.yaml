@@ -1,0 +1,10 @@
+---
+# Variables for Spark OS configuration role
+# Note: ntp_server, timezone, and locale_lang are defined in group_vars/all/vars.yaml
+spark_node_exporter_port: 9100
+
+# Dedicated AI-agent / Ansible SSH user provisioned on all managed hosts.
+# The public key is read from the control node at deploy time; the matching
+# private key lives at ~/.ssh/{{ agent_user }} on the control node (not in vault).
+spark_agent_uid: 2002
+spark_agent_pubkey_local: "{{ lookup('env', 'HOME') }}/.ssh/{{ agent_user }}.pub"
