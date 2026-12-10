@@ -29,7 +29,7 @@ open_webui_container_port: 8080
 # (open_webui_hermes_profiles and friends). The derived connection lists are
 # built by the "Derive Open WebUI Hermes provider connections" tasks at the
 # top of tasks/main.yaml.
-open_webui_sparky_base_url: "http://sparky.{{ internal_domain }}:8000/v1"
+open_webui_sparky_base_url: "http://sparky.{{ internal_domain }}:8888/v1"
 open_webui_enable_ollama_api: false
 open_webui_enable_persistent_config: true
 open_webui_reset_config_on_start: false

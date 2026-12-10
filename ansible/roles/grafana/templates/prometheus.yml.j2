@@ -30,10 +30,13 @@ scrape_configs:
         labels:
           instance: {{ host }}.{{ internal_domain }}
 {% endfor %}
-  - job_name: 'vllm'
+  # TensorFold inference engine on sparky (successor to the old vLLM
+  # endpoint on :8000, which is decommissioned). Serves /metrics with
+  # tensorfold:* series.
+  - job_name: 'tensorfold'
     metrics_path: /metrics
     static_configs:
       - targets:
-        - sparky.{{ internal_domain }}:8000
+        - sparky.{{ internal_domain }}:8888
         labels:
-          instance: sparky.{{ internal_domain }}:8000
+          instance: sparky.{{ internal_domain }}:8888
