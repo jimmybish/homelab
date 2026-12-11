@@ -111,6 +111,9 @@
 - name: Deploy MCP Radarr
   ansible.builtin.import_playbook: deploy_mcp_radarr.yaml
 
+- name: Deploy LLM Shim
+  ansible.builtin.import_playbook: deploy_llm_shim.yaml
+
 - name: Re-enable Grafana alerts after deployment
   hosts: localhost, all
   gather_facts: false

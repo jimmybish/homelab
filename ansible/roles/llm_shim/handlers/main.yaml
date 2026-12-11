@@ -1,0 +1,28 @@
+---
+- name: Restart LLM Shim
+  become: false
+  community.docker.docker_compose_v2:
+    project_src: "{{ llm_shim_folder }}"
+    # PR#40 finding 4880428020: `state: restarted` maps to `compose
+    # restart`, which reuses the existing container and IGNORES `build:
+    # always` entirely -- a Dockerfile change never reached the image. This
+    # handler is change-triggered (it only fires when a build input
+    # changed), so the correct shape is up-with-build + forced recreation:
+    # the tagged image is rebuilt from the current build context and the
+    # container is recreated from it even if compose would call the config
+    # unchanged.
+    state: present
+    build: always
+    recreate: always
+    # Rebuild happens ONLY when this handler fires, i.e. a build input
+    # (Dockerfile, shim.py, compose file) actually changed.
+    remove_orphans: true
+    wait: true
+    wait_timeout: 300
+
+- name: Restart Homepage
+  become: false
+  community.docker.docker_compose_v2:
+    project_src: "{{ homepage_folder }}"
+    state: restarted
+  delegate_to: "{{ groups['homepage_host'][0] }}"

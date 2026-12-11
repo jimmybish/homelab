@@ -1,0 +1,496 @@
+---
+# Deploys the llm_shim container: local-build compose image (Dockerfile +
+# shim.py copied into the deploy folder), LAN-only published port, vaulted
+# SHIM_* env. Secrets arrive from group_vars/all (vault): llm_shim_api_key,
+# llm_shim_upstream_key, llm_shim_ufw_source_cidr_secret.
+
+- name: Require the llm_shim secrets to exist
+  ansible.builtin.assert:
+    that:
+      - llm_shim_api_key | default('') | trim | length > 0
+      - llm_shim_upstream_key | default('') | trim | length > 0
+      - llm_shim_ufw_source_cidr_secret | default('') | trim | length > 0
+    fail_msg: >-
+      Missing vaulted secret(s) in group_vars/all/vars.yaml:
+      llm_shim_api_key, llm_shim_upstream_key,
+      llm_shim_ufw_source_cidr_secret.
+    success_msg: "All llm_shim secrets are present."
+  no_log: true
+
+- name: Ensure docker-compose is installed
+  ansible.builtin.package:
+    name: docker-compose
+    state: present
+
+- name: Ensure Docker service is running
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Resolve the published host address for DOCKER-USER enforcement
+  # The jump/guard/lockdown matchers pin the ORIGINAL host destination/port
+  # (conntrack), so the bind address must be resolved before the pre-lock
+  # task and consumed by the converge/check tasks and the unit template.
+  # Tagged like the firewall tasks (kanban_ui PR#13 review 4369296913
+  # lesson): a standalone --tags llm_shim_firewall run defines it before
+  # anything templates it.
+  ansible.builtin.set_fact:
+    llm_shim_bind_ip: "{{ ansible_default_ipv4.address }}"
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+# The rendered compose file embeds both bearer tokens, so neither the
+# directory nor the file may be world-readable (tronbyt_vllm_thinking
+# precedent): root:docker-user 0750 dir, 0640 compose file.
+- name: Ensure llm_shim directory
+  ansible.builtin.file:
+    path: "{{ llm_shim_folder }}"
+    state: directory
+    owner: root
+    group: "{{ docker_user }}"
+    mode: '0750'
+
+- name: Deploy shim script
+  ansible.builtin.copy:
+    src: files/shim.py
+    dest: "{{ llm_shim_folder }}/shim.py"
+    mode: '0644'
+  notify:
+    - Restart LLM Shim
+
+- name: Deploy shim image Dockerfile
+  ansible.builtin.copy:
+    src: files/Dockerfile
+    dest: "{{ llm_shim_folder }}/Dockerfile"
+    mode: '0644'
+  notify:
+    - Restart LLM Shim
+
+- name: Deploy llm_shim compose file
+  ansible.builtin.template:
+    src: templates/docker_compose.yaml.j2
+    dest: "{{ llm_shim_folder }}/docker-compose.yaml"
+    # 0640: the file embeds the shim + upstream bearer tokens. root (the
+    # compose runner) owns it, docker-user group read covers operators.
+    owner: root
+    group: "{{ docker_user }}"
+    mode: '0640'
+    force: true
+  no_log: true
+  diff: false
+  notify:
+    - Restart LLM Shim
+
+# --- Firewall (honcho source-pinning precedent) -----------------------------
+# Never open the shim port to Anywhere. Delete the stale anywhere variant
+# first (in case an earlier pass added one), then allow only the vaulted LAN
+# CIDR. LAN-internal clients on the same subnet need no rule (pfSense trusted
+# LAN), matching the honcho posture.
+- name: Remove legacy Anywhere llm_shim rule
+  community.general.ufw:
+    rule: allow
+    port: "{{ llm_shim_port | string }}"
+    proto: tcp
+    delete: true
+  when:
+    - ansible_os_family == "Debian"
+    - not (llm_shim_ufw_allow_anywhere | default(false))
+
+- name: Allow llm_shim port through UFW (source-pinned)
+  community.general.ufw:
+    rule: allow
+    port: "{{ llm_shim_port | string }}"
+    proto: tcp
+    from_ip: "{{ llm_shim_ufw_source }}"
+    direction: in
+  when:
+    - ansible_os_family == "Debian"
+    - not (llm_shim_ufw_allow_anywhere | default(false))
+  loop: "{{ llm_shim_ufw_sources }}"
+  loop_control:
+    loop_var: llm_shim_ufw_source
+  no_log: true
+
+# --- DOCKER-USER enforcement (PR#40 finding 4880427841) ---------------------
+# UFW gates INPUT; Docker publishes via DNAT into FORWARD, so the UFW source
+# rule above does NOT restrict the published bridge port. The real
+# restriction is a service-scoped DOCKER-USER chain converging before the
+# port is published and re-converging on every daemon restart via a systemd
+# oneshot pulled in by a docker.service.d Wants= drop-in (house precedent:
+# roles/kanban_ui/files/docker_user_enforce.sh + its unit/drop-in, PR#13
+# rounds 4-18). Fail-closed at every step: the pre-publish lockdown DROP
+# lands BEFORE Compose can publish, the reconvergence guard DROP lands BEFORE
+# the stale jump is deleted, and both are swept ONLY after the managed set
+# verifies live against the kernel. Teardown path:
+# (ansible-playbook ... -e llm_shim_state=absent --tags llm_shim_firewall)
+# removes jump+guard+prelock+chain+unit+drop-in+script declaratively.
+- name: Install the pre-publish DOCKER-USER lockdown
+  # Runs BEFORE the Compose task so the port is never published without a
+  # DROP covering the original host tuple (no container-IP or Docker-API
+  # dependency; ansible.builtin.script is pushed from files/ so a first
+  # deploy does not depend on the installed copy existing yet).
+  ansible.builtin.script:
+    cmd: docker_user_enforce.sh --pre-lock
+  environment:
+    LLM_SHIM_CONTAINER: llm-shim
+    LLM_SHIM_PORT: "{{ llm_shim_port }}"
+    LLM_SHIM_HOST_IP: "{{ llm_shim_bind_ip }}"
+    LLM_SHIM_ALLOW_CIDR: >-
+      {{ llm_shim_ufw_source_cidr_secret if llm_shim_docker_user_allow_lan | default(true) else '' }}
+  register: llm_shim_fw_prelock
+  changed_when: "'lockdown installed' in llm_shim_fw_prelock.stdout"
+  failed_when: llm_shim_fw_prelock.rc != 0
+  no_log: true
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'present'
+    - not ansible_check_mode
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+# --- Deploy the stack --------------------------------------------------------
+# No `build: always` here: that passes --build every run and permanently
+# breaks the changed=0 idempotency gate. Build policy builds only when the
+# tagged image is absent; build-input changes notify the restart handler,
+# which rebuilds deliberately (tronbyt_vllm_thinking lesson).
+- name: Run llm_shim Docker Compose project
+  become: false
+  community.docker.docker_compose_v2:
+    project_src: "{{ llm_shim_folder }}"
+    state: present
+    remove_orphans: true
+    wait: true
+    wait_timeout: 300
+
+- name: Apply pending llm_shim restart
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for llm_shim listener
+  ansible.builtin.wait_for:
+    host: "{{ ansible_default_ipv4.address }}"
+    port: "{{ llm_shim_port | int }}"
+    state: started
+    timeout: 300
+
+- name: Gather listening port facts
+  community.general.listen_ports_facts:
+
+- name: Assert llm_shim is listening only on the LAN address
+  # LAN-only posture gate (honcho pattern): anything bound on 0.0.0.0 or a
+  # second address means the compose publish regressed.
+  ansible.builtin.assert:
+    that:
+      - llm_shim_listeners | length > 0
+      - llm_shim_listeners | map(attribute='address') | unique | list == [ansible_default_ipv4.address]
+    fail_msg: >-
+      llm_shim port {{ llm_shim_port }} is not restricted to
+      {{ ansible_default_ipv4.address }} (found:
+      {{ llm_shim_listeners | map(attribute='address') | unique | list }}).
+    success_msg: >-
+      llm_shim port {{ llm_shim_port }} is bound to
+      {{ ansible_default_ipv4.address }} only.
+  vars:
+    llm_shim_listeners: >-
+      {{ ansible_facts.tcp_listen
+         | selectattr('port', 'equalto', llm_shim_port | int)
+         | list }}
+
+- name: Wait for the unauthenticated /health endpoint
+  # /health is open in shim.py by design (readiness only, no config leak).
+  ansible.builtin.uri:
+    url: "http://{{ ansible_default_ipv4.address }}:{{ llm_shim_port }}/health"
+    method: GET
+    return_content: true
+    status_code: 200
+  register: llm_shim_health
+  until: >-
+    llm_shim_health.status == 200 and
+    llm_shim_health.json | default({}) | dict2items
+    | selectattr('key', 'equalto', 'status')
+    | map(attribute='value') | first | default('') == 'ok'
+  retries: "{{ llm_shim_readiness_retries }}"
+  delay: "{{ llm_shim_readiness_delay }}"
+  changed_when: false
+
+- name: Assert the data plane rejects anonymous requests
+  # Bearer gate (pinned): /v1/chat/completions and /v1/models must 401
+  # without SHIM_API_KEY. Authed-path behavior is covered by the Dev A
+  # TestClient suite (45 tests).
+  ansible.builtin.uri:
+    url: "http://{{ ansible_default_ipv4.address }}:{{ llm_shim_port }}/v1/models"
+    method: GET
+    status_code: [401]
+  changed_when: false
+
+- name: Deploy the DOCKER-USER llm-shim enforcement script
+  ansible.builtin.copy:
+    src: docker_user_enforce.sh
+    dest: "{{ llm_shim_fw_script_path }}"
+    owner: root
+    group: root
+    mode: '0750'
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'present'
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+- name: Install the boot-time DOCKER-USER convergence unit
+  # Type=oneshot + RemainAfterExit: runs once after docker.service at boot,
+  # and re-fires on every daemon start via the drop-in below (kanban-ui
+  # round-8 lesson: Requires=/PartOf= are forward-only for deactivation).
+  # no_log + diff:false: the rendered unit embeds the vaulted LAN CIDR in
+  # an Environment line, and the default diff would echo it into play
+  # output (same discipline as the compose template task).
+  ansible.builtin.template:
+    src: llm_shim_docker_user.service.j2
+    dest: /etc/systemd/system/llm-shim-docker-user.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: llm_shim_fw_unit
+  no_log: true
+  diff: false
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'present'
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+- name: Ensure the docker.service.d drop-in directory exists
+  # The template module refuses to create parent directories, and a stock
+  # docker install may have no docker.service.d yet.
+  ansible.builtin.file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'present'
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+- name: Install the docker.service reverse-dependency drop-in
+  # Wants=llm-shim-docker-user.service (no ordering edges of its own: the
+  # daemon must never gain an edge onto the oneshot -- that would be a
+  # start-order cycle against the oneshot's After=docker.service).
+  # template: content-diffs the installed file, so existing installs gain
+  # the dependency on the next role run with no manual systemctl.
+  ansible.builtin.template:
+    src: docker_service_llm_shim_pullin.conf.j2
+    dest: /etc/systemd/system/docker.service.d/60-llm-shim-docker-user.conf
+    owner: root
+    group: root
+    mode: '0644'
+  register: llm_shim_fw_dropin
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'present'
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+- name: Reload systemd after (re)installing the convergence unit or drop-in
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'present'
+    - not ansible_check_mode
+    - llm_shim_fw_unit is changed or llm_shim_fw_dropin is changed
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+- name: Verify Docker activation pulls the convergence unit in
+  # Behavior check for the drop-in (runs every play): the LOADED systemd
+  # graph must show docker.service Wants the oneshot. A stale install
+  # (drop-in file present but never reloaded) or a deleted drop-in fails
+  # here instead of silently leaving the daemon without the pull-in.
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - docker.service
+      - -p
+      - Wants
+      - --value
+  register: llm_shim_fw_wants
+  changed_when: false
+  failed_when: "'llm-shim-docker-user.service' not in llm_shim_fw_wants.stdout"
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'present'
+    - not ansible_check_mode
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+- name: Enable the DOCKER-USER llm-shim convergence unit
+  ansible.builtin.systemd:
+    name: llm-shim-docker-user.service
+    enabled: true
+    daemon_reload: true
+    state: started
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'present'
+    - not ansible_check_mode
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+- name: Converge the DOCKER-USER llm-shim ruleset now
+  # Immediate convergence in this play (the unit covers boot). The script
+  # exits 0 without touching the kernel when the exact managed state is
+  # already live, so re-runs report changed=false (idempotence evidence).
+  # Values are credential-free except the vaulted LAN CIDR and arrive via
+  # environment, never interpolated into shell syntax.
+  ansible.builtin.command:
+    argv:
+      - "{{ llm_shim_fw_script_path }}"
+  environment:
+    LLM_SHIM_CONTAINER: llm-shim
+    LLM_SHIM_PORT: "{{ llm_shim_port }}"
+    LLM_SHIM_HOST_IP: "{{ llm_shim_bind_ip }}"
+    LLM_SHIM_ALLOW_CIDR: >-
+      {{ llm_shim_ufw_source_cidr_secret if llm_shim_docker_user_allow_lan | default(true) else '' }}
+  register: llm_shim_fw_converge
+  changed_when: "'converged' in llm_shim_fw_converge.stdout and 'already converged' not in llm_shim_fw_converge.stdout"
+  failed_when: llm_shim_fw_converge.rc != 0
+  no_log: true
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'present'
+    - not ansible_check_mode
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+- name: Verify the DOCKER-USER llm-shim ruleset is live
+  # Behavior check per the post-deployment standard: --check exits 0 only
+  # when the managed ruleset matches the live kernel state IN THE EXPECTED
+  # POSITION/ORDER for the published host tuple (jump FIRST in DOCKER-USER
+  # once transient guard/lockdown copies are excluded, private chain exactly
+  # the ordered rules). Runs every play, so drift from a docker daemon
+  # restart is detected here and healed by the converge task on the next
+  # pass; within this play, failure is fatal (fail-closed: a deployment must
+  # not report success without enforcement).
+  ansible.builtin.command:
+    argv:
+      - "{{ llm_shim_fw_script_path }}"
+      - "--check"
+  environment:
+    LLM_SHIM_CONTAINER: llm-shim
+    LLM_SHIM_PORT: "{{ llm_shim_port }}"
+    LLM_SHIM_HOST_IP: "{{ llm_shim_bind_ip }}"
+    LLM_SHIM_ALLOW_CIDR: >-
+      {{ llm_shim_ufw_source_cidr_secret if llm_shim_docker_user_allow_lan | default(true) else '' }}
+  register: llm_shim_fw_verify
+  changed_when: false
+  failed_when: llm_shim_fw_verify.rc != 0
+  no_log: true
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'present'
+    - not ansible_check_mode
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+- name: Tear down the DOCKER-USER llm-shim enforcement
+  # Declarative uninstall path (llm_shim_state: absent): remove every jump,
+  # guard and prelock copy, then flush + unregister the chain. Via
+  # ansible.builtin.script (kanban-ui r5 finding 4323915133 lesson): the
+  # absent path deletes the installed copy at llm_shim_fw_script_path, so
+  # repeatable cleanup must not depend on it. Idempotent on a clean host.
+  ansible.builtin.script:
+    cmd: docker_user_enforce.sh --teardown
+  environment:
+    LLM_SHIM_CONTAINER: llm-shim
+    LLM_SHIM_PORT: "{{ llm_shim_port }}"
+  register: llm_shim_fw_teardown
+  changed_when: "'torn down' in llm_shim_fw_teardown.stdout"
+  failed_when: llm_shim_fw_teardown.rc != 0
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'absent'
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+- name: Disable and remove the convergence unit and drop-in
+  # Completes the absent path: unit (disabled first so it can never
+  # re-fire), Docker-side pull-in drop-in, then daemon-reload, so nothing
+  # can resurrect rules for a service that no longer exists.
+  ansible.builtin.systemd:
+    name: llm-shim-docker-user.service
+    enabled: false
+    state: stopped
+  register: llm_shim_fw_unit_teardown
+  failed_when:
+    - llm_shim_fw_unit_teardown is failed
+    - "'Could not find the requested service' not in llm_shim_fw_unit_teardown.msg | default('')"
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'absent'
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+- name: Remove the unit, drop-in, and enforcement script files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/llm-shim-docker-user.service
+    - /etc/systemd/system/docker.service.d/60-llm-shim-docker-user.conf
+    - "{{ llm_shim_fw_script_path }}"
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'absent'
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+- name: Reload systemd after unit removal
+  # The teardown path leaves the unit files removed; reload clears the
+  # systemd in-memory cache so a later boot cannot run a ghost unit.
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when:
+    - ansible_os_family == "Debian"
+    - llm_shim_state | default('present') == 'absent'
+    - not ansible_check_mode
+  tags:
+    - llm_shim
+    - llm_shim_firewall
+
+# Homepage integration (runbook Phase 4 step 8) ------------------------------
+- name: Add LLM Shim service to Homepage Slop section
+  ansible.builtin.include_tasks:
+    file: "{{ playbook_dir }}/tasks/homepage_add_service.yaml"
+  vars:
+    _homepage_service_name: LLM Shim
+    _homepage_marker: llm_shim service
+    _homepage_template: llm_shim_service.yaml.j2
+    _homepage_insertafter: "^- Slop:"
+  when: llm_shim_configure_homepage | default(true)
+  tags:
+    - homepage
+    - homepage_config
+
+- name: Notify Homepage restart for llm_shim
+  ansible.builtin.debug:
+    msg: "llm_shim homepage entry updated"
+  changed_when: _homepage_service_result is changed
+  notify: Restart Homepage
+  when: llm_shim_configure_homepage | default(true)

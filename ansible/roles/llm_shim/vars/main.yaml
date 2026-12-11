@@ -1,0 +1,86 @@
+---
+# Research Notes - LLM response_format translation shim (card t_3543900a)
+# Custom FastAPI app (Dev A card t_c3feec87): the spark TensorFold engine
+# (:8888) 400s on response_format json_object/json_schema, so this shim folds
+# the requested schema into the system prompt, strips response_format, then
+# extracts + jsonschema-validates the reply (repair retries, 502 on persisting
+# failure). LiteLLM was rejected: drop_params strips the schema without
+# injecting it. Non-structured requests are byte-level passthrough (incl SSE).
+#
+# Env contract (FROZEN, see shim.py _ENV_DEFAULTS):
+#   SHIM_UPSTREAM_BASE_URL / SHIM_UPSTREAM_API_KEY / SHIM_API_KEY /
+#   SHIM_UPSTREAM_MODEL / SHIM_TIMEOUT_SECONDS / SHIM_MAX_JSON_RETRIES /
+#   SHIM_PORT - rendered by templates/docker_compose.yaml.j2.
+#
+# Pattern sources: roles/tronbyt_vllm_thinking (local-build compose, folder
+# layout, bind-mounted script + build-on-handler-restart) and roles/honcho
+# @wt/t_b8583624 (LAN-only publish on the host LAN address, UFW source
+# pinning over a vaulted CIDR, health/listener assertions).
+#
+# LAN-only service (pinned): no SWAG proxy, no pfSense DNS (honcho_configure_
+# proxy=false precedent). Clients use http://<LAN IP>:4000 directly. The
+# published port binds ansible_default_ipv4 only, never 0.0.0.0.
+
+# Naming: every variable owned by this role carries the llm_shim_ prefix
+# (ansible-lint var-naming[no-role-prefix]). The externally owned secrets do
+# NOT: llm_shim_api_key, llm_shim_upstream_key and
+# llm_shim_ufw_source_cidr_secret are group_vars/all vault entries.
+
+# Image tag. Bump alongside a Dockerfile change; the compose task builds only
+# when the tagged image is absent, and build-input changes (Dockerfile,
+# shim.py, compose) notify the restart handler which rebuilds deliberately.
+llm_shim_image_tag: "1"
+
+# Storage folder doubles as the docker compose build context and the bind
+# mount source for shim.py (code updates take effect on restart, no rebuild).
+llm_shim_folder: "{{ docker_storage_folder }}/llm_shim"
+
+# Host-published port + in-container port. The container listens on
+# llm_shim_container_port (SHIM_PORT, frozen at 4000 by the plan of record).
+llm_shim_port: 4000
+llm_shim_container_port: 4000
+
+# Upstream engine (frozen plan values). Host derived from the spark inventory
+# group so no private host literal lives here; internal_domain is vaulted.
+llm_shim_upstream_port: 8888
+llm_shim_upstream_base_url: "http://{{ groups['spark'][0] }}.{{ internal_domain }}:{{ llm_shim_upstream_port }}/v1"
+llm_shim_upstream_model: "Qwen3.8-Flash-Next"
+
+# Behaviour tuning (frozen plan values; keep in sync with shim.py defaults)
+llm_shim_timeout_seconds: 900
+llm_shim_max_json_retries: 2
+
+# Feature flags: LAN-only API service, no proxy/DNS exposure.
+llm_shim_configure_proxy: false
+llm_shim_configure_dns: false
+llm_shim_is_proxied: false
+llm_shim_configure_homepage: true
+
+# UFW source pinning (honcho pattern): never open 4000 to Anywhere. The LAN
+# CIDR is vaulted (pii-pre-review treats RFC1918 CIDR literals in tracked
+# files as PII); the list holds one lazy-template indirection that resolves
+# to a plain str at task-argument templating time.
+llm_shim_ufw_sources:
+  - "{{ llm_shim_ufw_source_cidr_secret }}"
+llm_shim_ufw_allow_anywhere: false
+
+# DOCKER-USER enforcement (PR#40 finding 4880427841): UFW INPUT rules do NOT
+# gate Docker's published bridge port (DNAT -> FORWARD bypasses INPUT), so a
+# service-scoped DOCKER-USER chain is the real restriction. The allow set is
+# in-lo (host probes), 172.16.0.0/12 (Docker-internal hairpin sources: the
+# honcho deriver container reaches the shim through the published host
+# address), and, when enabled, the same vaulted LAN CIDR the UFW rule pins
+# (so UFW and DOCKER-USER describe one posture). Everything else is DROP'd
+# before Docker's blanket ACCEPT.
+llm_shim_docker_user_allow_lan: true
+llm_shim_fw_script_path: /usr/local/sbin/llm-shim-docker-user-enforce.sh
+# Teardown switch (kanban_ui precedent): llm_shim_state=absent combined with
+# --tags llm_shim_firewall removes jump+guard+prelock+chain+unit+drop-in+
+# script. It gates only the firewall tasks; the deploy tasks are not
+# state-gated, so a full untagged run with state=absent would still
+# (re)deploy the container -- the absent path is deliberately tag-scoped.
+llm_shim_state: present
+
+# Readiness loop for the health/listener assertions.
+llm_shim_readiness_retries: 30
+llm_shim_readiness_delay: 4

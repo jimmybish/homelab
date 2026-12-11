@@ -1,0 +1,39 @@
+[Unit]
+# DOCKER-USER enforcement for the llm-shim published port (PR#40 review
+# finding 4880427841). Converges the service-scoped pre-Docker forwarding
+# filter after the Docker daemon (re)builds its own chains -- the documented
+# mitigation for user DOCKER-USER rules lost across daemon restart/upgrade
+# (https://docs.docker.com/engine/network/packet-filtering-firewalls/).
+#
+# The kanban-ui precedent (PR#13 round-8 finding 4354363965) applies verbatim:
+# Requires=/PartOf= only propagate stop/deactivation DOWN to us; systemd
+# never activates a dependent back up when the required unit is (re)started.
+# The activation edge is a REVERSE dependency declared on the Docker side:
+# docker.service.d/60-llm-shim-docker-user.conf installs
+# Wants=llm-shim-docker-user.service, so every docker start/restart queues
+# this oneshot; After=docker.service below orders it behind the daemon --
+# exactly when DOCKER-USER gets rebuilt.
+# Managed by Ansible (roles/llm_shim); do not edit on the host.
+Description=Converge DOCKER-USER llm-shim pre-Docker forwarding filter
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The enforce script is idempotent and touch-free when the exact managed
+# ruleset is already live (see files/docker_user_enforce.sh).
+Environment=LLM_SHIM_CONTAINER=llm-shim
+Environment=LLM_SHIM_PORT={{ llm_shim_port }}
+Environment=LLM_SHIM_HOST_IP={{ llm_shim_bind_ip | default(ansible_default_ipv4.address) }}
+{% if llm_shim_docker_user_allow_lan | default(true) %}
+Environment=LLM_SHIM_ALLOW_CIDR={{ llm_shim_ufw_source_cidr_secret }}
+{% endif %}
+ExecStart={{ llm_shim_fw_script_path }}
+# The script waits for the container (up to 30s) and serialises against
+# Docker's concurrent rule writes (iptables -w 30); allow headroom.
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target
