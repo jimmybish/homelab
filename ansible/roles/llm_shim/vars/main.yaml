@@ -64,6 +64,23 @@ llm_shim_ufw_sources:
   - "{{ llm_shim_ufw_source_cidr_secret }}"
 llm_shim_ufw_allow_anywhere: false
 
+# DOCKER-USER enforcement (PR#40 finding 4880427841): UFW INPUT rules do NOT
+# gate Docker's published bridge port (DNAT -> FORWARD bypasses INPUT), so a
+# service-scoped DOCKER-USER chain is the real restriction. The allow set is
+# in-lo (host probes), 172.16.0.0/12 (Docker-internal hairpin sources: the
+# honcho deriver container reaches the shim through the published host
+# address), and, when enabled, the same vaulted LAN CIDR the UFW rule pins
+# (so UFW and DOCKER-USER describe one posture). Everything else is DROP'd
+# before Docker's blanket ACCEPT.
+llm_shim_docker_user_allow_lan: true
+llm_shim_fw_script_path: /usr/local/sbin/llm-shim-docker-user-enforce.sh
+# Teardown switch (kanban_ui precedent): llm_shim_state=absent combined with
+# --tags llm_shim_firewall removes jump+guard+prelock+chain+unit+drop-in+
+# script. It gates only the firewall tasks; the deploy tasks are not
+# state-gated, so a full untagged run with state=absent would still
+# (re)deploy the container -- the absent path is deliberately tag-scoped.
+llm_shim_state: present
+
 # Readiness loop for the health/listener assertions.
 llm_shim_readiness_retries: 30
 llm_shim_readiness_delay: 4

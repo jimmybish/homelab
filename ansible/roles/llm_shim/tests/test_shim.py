@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import time
 import unittest
 
 try:
@@ -167,10 +168,239 @@ class HelperTests(unittest.TestCase):
         ok, err = self.shim.validate_json(wrong_root, DERIVER_SCHEMA)
         self.assertFalse(ok)
 
-    def test_validate_json_broken_schema_reports_not_raises(self):
-        ok, err = self.shim.validate_json({"a": 1}, {"type": "nonexistent-type"})
+    def test_validate_json_broken_schema_raises_for_400(self):
+        # PR#40 finding 4880427785: an unusable schema is a CLIENT error,
+        # deterministic and independent of the model's reply. validate_json
+        # now raises the control-flow sentinel (the HTTP layer turns it into
+        # a 400 before any upstream call) instead of reporting it as a
+        # retryable validation mismatch.
+        with self.assertRaises(self.shim._UnresolvableSchemaRef) as ctx:
+            self.shim.validate_json({"a": 1}, {"type": "nonexistent-type"})
+        self.assertIn("schema", str(ctx.exception).lower())
+
+    def test_validate_json_remote_ref_is_deterministic_schema_error(self):
+        # Repro of PR#40 finding 4880427785 (pinned jsonschema 4.24.0):
+        # a remote $ref is NEVER fetched (no SSRF, no stall); the failure
+        # must be a deterministic schema error, not an escaping
+        # _WrappedReferencingError (500) and not a silent pass.
+        schema = {
+            "type": "object",
+            "properties": {"x": {"$ref": "https://example.invalid/schema.json"}},
+            "required": ["x"],
+        }
+        t0 = time.monotonic()
+        with self.assertRaises(self.shim._UnresolvableSchemaRef) as ctx:
+            self.shim.validate_json({"x": 1}, schema)
+        self.assertLess(time.monotonic() - t0, 2.0, "resolution must not hit the network")
+        self.assertIn("example.invalid", str(ctx.exception))
+
+    def test_validate_json_unvisited_remote_ref_still_rejected(self):
+        # The lazy iter_errors trap: the offending property is absent from
+        # the instance, so a non-eager validator would sail past the remote
+        # $ref into a wasted upstream call. The structural probe catches it.
+        schema = {
+            "type": "object",
+            "properties": {
+                "maybe": {"$ref": "https://example.invalid/other.json"},
+                "other": {"type": "string"},
+            },
+            "required": ["other"],
+        }
+        with self.assertRaises(self.shim._UnresolvableSchemaRef):
+            self.shim.validate_json({"other": "fine"}, schema)
+
+    def test_validate_json_local_and_recursive_refs_still_work(self):
+        # Local refs must be PRESERVED (finding 1's remediation is
+        # no-retrieval, not no-refs).
+        schema = {
+            "type": "object",
+            "properties": {"inner": {"$ref": "#/$defs/item"}, "self": {"$ref": "#"}},
+            "required": ["inner"],
+            "$defs": {"item": {"type": "integer", "minimum": 3}},
+        }
+        ok, err = self.shim.validate_json({"inner": 5}, schema)
+        self.assertTrue(ok, msg=err)
+        ok, err = self.shim.validate_json({"inner": 1}, schema)
         self.assertFalse(ok)
-        self.assertIn("schema is invalid", err)
+        self.assertIn("minimum", err)
+        # A local ref to a MISSING anchor is unresolvable: schema error.
+        with self.assertRaises(self.shim._UnresolvableSchemaRef):
+            self.shim.validate_json({"x": 1}, {"properties": {"x": {"$ref": "#/nope"}}})
+
+    def test_validate_json_ref_shaped_annotation_data_not_rejected(self):
+        # PR#40 round-4 finding (a): Draft 2020-12 validation spec
+        # 6.1.2-6.1.3/9.5 allow ARBITRARY JSON instance data under
+        # examples/enum/const/default. A "$ref"/"$dynamicRef" key down
+        # there is data, not a schema reference; the probe walks only real
+        # subschema positions and must not 400 it. Honcho's pydantic
+        # schemas ship examples/enum routinely, so this path carries real
+        # traffic.
+        for keyword, container in (
+            ("examples", lambda s: {"type": "object", "examples": [s]}),
+            ("enum", lambda s: {"type": "object", "enum": [{}, s]}),
+            ("const", lambda s: {"const": s}),
+            ("default", lambda s: {"type": "object", "default": s}),
+        ):
+            junk = {
+                "$ref": "https://example.invalid/not-a-schema",
+                "$dynamicRef": "https://example.invalid/not-a-dynamic-schema",
+            }
+            schema = container(junk)
+            try:
+                # Validate the ref-shaped object ITSELF: under const it is
+                # also the expected value, so every keyword here must pass,
+                # and the probe (not the validator) was the only 400 risk.
+                ok, err = self.shim.validate_json(junk, schema)
+            except self.shim._UnresolvableSchemaRef as exc:
+                self.fail("%s data rejected as a schema ref: %s" % (keyword, exc))
+            self.assertTrue(ok, msg="%s: %s" % (keyword, err))
+
+    def test_validate_json_relative_ref_under_nested_id_resolves(self):
+        # PR#40 round-4 finding (b): a relative local ref inside a subschema
+        # with its own $id belongs to that subschema's base scope. The probe
+        # evolves the resolver per nested resource (Resolver.in_subresource),
+        # so "#/$defs/deep" resolves against inner/s, not the document root
+        # (where the flat pre-fix probe raised PointerToNowhere -> 400).
+        schema = {
+            "$id": "https://root.test/s",
+            "type": "object",
+            "properties": {"p": {"$ref": "#/$defs/outer"}},
+            "$defs": {
+                "outer": {
+                    "$id": "inner/s",
+                    "type": "object",
+                    "properties": {"q": {"$ref": "#/$defs/deep"}},
+                    "$defs": {"deep": {"type": "integer"}},
+                }
+            },
+        }
+        ok, err = self.shim.validate_json({"p": {"q": 5}}, schema)
+        self.assertTrue(ok, msg=err)
+        # Still an ordinary, retryable data mismatch (not a schema 400).
+        ok, err = self.shim.validate_json({"p": {"q": "five"}}, schema)
+        self.assertFalse(ok)
+        self.assertIn("integer", err)
+
+    def test_validate_json_nested_id_absolute_ref_still_works(self):
+        # A ref to a nested $id resource addressed by absolute URI is also
+        # schema-position work the probe must honour, not choke on.
+        schema = {
+            "$id": "https://root.test/s",
+            "type": "object",
+            "properties": {"x": {"$ref": "https://root.test/inner/s"}},
+            "$defs": {"e": {"$id": "/inner/s", "type": "integer"}},
+        }
+        ok, err = self.shim.validate_json({"x": 3}, schema)
+        self.assertTrue(ok, msg=err)
+
+    # -- PR#40 round-6 finding: $dynamicRef eager coverage --------------------
+
+    def test_validate_json_unvisited_remote_dynamic_ref_still_rejected(self):
+        # Review t_288a049f: Draft 2020-12 registers $dynamicRef as an
+        # active reference keyword alongside $ref. An unresolvable REMOTE
+        # $dynamicRef under an unvisited property must fail the eager probe
+        # exactly like $ref does: lazy iter_errors never resolves it while
+        # the preflight instance {} skips the branch, and if the model also
+        # omits the property the bad reference is NEVER resolved, so the
+        # only sound gate is the structural walk before any upstream call.
+        schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+                "unused": {"$dynamicRef": "https://example.invalid/schema#node"},
+                "actual": {"type": "string"},
+            },
+            "required": ["actual"],
+        }
+        with self.assertRaises(self.shim._UnresolvableSchemaRef) as ctx:
+            self.shim.validate_json({}, schema)
+        self.assertIn("$dynamicRef", str(ctx.exception))
+        self.assertIn("example.invalid", str(ctx.exception))
+        # The offending property is absent from a valid model reply too:
+        # still rejected, never deferred.
+        with self.assertRaises(self.shim._UnresolvableSchemaRef):
+            self.shim.validate_json({"actual": "fine"}, schema)
+
+    def test_validate_json_missing_local_dynamic_anchor_rejected(self):
+        # A $dynamicRef whose INITIAL target names a $dynamicAnchor that
+        # does not exist anywhere in the request is unresolvable (NoSuchAnchor
+        # is an Unresolvable subclass): deterministic schema error, same as a
+        # $ref to a missing anchor.
+        schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$dynamicAnchor": "meta",
+            "type": "object",
+            "properties": {"x": {"$dynamicRef": "#ghost"}},
+        }
+        with self.assertRaises(self.shim._UnresolvableSchemaRef) as ctx:
+            self.shim.validate_json({"x": 1}, schema)
+        self.assertIn("#ghost", str(ctx.exception))
+
+    def test_validate_json_valid_dynamic_refs_still_work(self):
+        # The eager probe must not false-400 legitimate Draft 2020-12
+        # dynamic referencing: a request-local $dynamicAnchor target, an
+        # absolute URI to the document base carrying the anchor, and a
+        # ref INTO a nested $id scope that itself declares $dynamicAnchor
+        # (probed from the containing resolver, so nested-scope evolution
+        # must match what the validator does at runtime).
+        schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://root.test/main",
+            "$dynamicAnchor": "meta",
+            "type": "object",
+            "$defs": {
+                "kid": {
+                    "$id": "child.json",
+                    "$dynamicAnchor": "node",
+                    "type": "object",
+                    "properties": {
+                        "loop": {"$dynamicRef": "main#meta"},
+                        "self": {"$dynamicRef": "#node"},
+                    },
+                },
+            },
+            "properties": {
+                "a": {"$dynamicRef": "#meta"},
+                "b": {"$ref": "child.json"},
+            },
+        }
+        ok, err = self.shim.validate_json({"a": {}, "b": {"self": {}, "loop": {}}}, schema)
+        self.assertTrue(ok, msg=err)
+        # Ordinary data mismatch through the dynamic path stays retryable,
+        # not a schema 400: "b.self" must be an object per the anchored schema.
+        ok, err = self.shim.validate_json({"a": {}, "b": {"self": "nope"}}, schema)
+        self.assertFalse(ok)
+        self.assertIn("object", err)
+
+    def test_build_system_prompt_list_content_appends_text_part(self):
+        # PR#40 finding 4880427884: system content as a text-part array
+        # used to raise TypeError (list + str) -> 500. The instructions now
+        # ride along as an additional text part.
+        messages = [
+            {
+                "role": "system",
+                "content": [{"type": "text", "text": "You are a deriver."}],
+            },
+            {"role": "user", "content": "hi"},
+            {
+                "role": "system",
+                "content": [{"type": "text", "text": "Extra context."}],
+            },
+        ]
+        out = self.shim.build_system_prompt(messages, {"type": "json_object"})
+        last = out[-1]["content"]
+        self.assertIsInstance(last, list)
+        self.assertEqual(last[0], {"type": "text", "text": "Extra context."})
+        self.assertEqual(last[1]["type"], "text")
+        self.assertIn("JSON object", last[1]["text"])
+        # input list and its inner parts not mutated
+        self.assertEqual(len(messages[-1]["content"]), 1)
+        self.assertEqual(len(out), 3)
+        # None content on the trailing system turn: still a plain string merge
+        out2 = self.shim.build_system_prompt(
+            [{"role": "system", "content": None}], {"type": "json_object"}
+        )
+        self.assertIsInstance(out2[-1]["content"], str)
 
     def test_repair_instruction_includes_context(self):
         text = self.shim.repair_instruction('{"partial": ', "$.observations: is required")
@@ -484,6 +714,163 @@ class EndpointTests(unittest.TestCase):
         sent = json.loads(calls[0].content)
         self.assertNotIn("response_format", sent)
 
+    # -- PR#40 round-4 findings ------------------------------------------------
+
+    def test_json_schema_remote_ref_rejected_400_without_upstream_call(self):
+        # Finding 4880427785: remote/unresolvable $ref is a deterministic
+        # client error answered with 400 BEFORE any upstream generation is
+        # burned (no SSRF, no 500, no wasted attempt).
+        schema = {
+            "type": "object",
+            "properties": {"x": {"$ref": "https://example.invalid/schema.json"}},
+            "required": ["x"],
+        }
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {
+                    "model": "m",
+                    "messages": [{"role": "user", "content": "go"}],
+                    "response_format": {"type": "json_schema", "json_schema": {"name": "s", "schema": schema}},
+                },
+            },
+            lambda r: self.fail("upstream must not be called for an unresolvable schema"),
+        )
+        self.assertEqual(response.status_code, 400)
+        err = response.json()["error"]
+        self.assertEqual(err["type"], "invalid_request_error")
+        self.assertIn("example.invalid", err["message"])
+        self.assertEqual(calls, [])
+
+    def test_json_schema_unvisited_remote_dynamic_ref_rejected_400_without_upstream_call(self):
+        # Review t_288a049f (round-6 finding): the pre-upstream gate must
+        # reject a schema carrying an unresolvable $dynamicRef in an
+        # UNVISITED branch with 400 before any generation is burned, just
+        # like $ref. Preflight instance {} never validates "unused", so
+        # lazy validation alone would let this through.
+        schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+                "unused": {"$dynamicRef": "https://example.invalid/schema#node"},
+                "actual": {"type": "string"},
+            },
+            "required": ["actual"],
+        }
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {
+                    "model": "m",
+                    "messages": [{"role": "user", "content": "go"}],
+                    "response_format": {"type": "json_schema", "json_schema": {"name": "s", "schema": schema}},
+                },
+            },
+            lambda r: self.fail("upstream must not be called for an unresolvable dynamic ref"),
+        )
+        self.assertEqual(response.status_code, 400)
+        err = response.json()["error"]
+        self.assertEqual(err["type"], "invalid_request_error")
+        self.assertIn("$dynamicRef", err["message"])
+        self.assertIn("example.invalid", err["message"])
+        self.assertEqual(calls, [])
+
+    def test_json_schema_local_dynamic_refs_still_succeed(self):
+        # Valid request-local $dynamicAnchor resolution must survive the
+        # eager probe (no false 400): the dynamic ref points at an anchor
+        # defined inside the same request schema.
+        schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "$defs": {"small": {"$dynamicAnchor": "small", "type": "integer", "maximum": 10}},
+            "properties": {"n": {"$dynamicRef": "#small"}},
+            "required": ["n"],
+        }
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {
+                    "model": "m",
+                    "messages": [{"role": "user", "content": "go"}],
+                    "response_format": {"type": "json_schema", "json_schema": {"name": "s", "schema": schema}},
+                },
+            },
+            lambda r: httpx.Response(200, json=openai_body('{"n": 7}')),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.json()["choices"][0]["message"]["content"]), {"n": 7})
+        self.assertEqual(len(calls), 1)
+
+    def test_json_schema_local_refs_still_succeed(self):
+        # Local $ref support must survive the no-retrieval hardening.
+        schema = {
+            "type": "object",
+            "properties": {"n": {"$ref": "#/$defs/small"}},
+            "required": ["n"],
+            "$defs": {"small": {"type": "integer", "maximum": 10}},
+        }
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {
+                    "model": "m",
+                    "messages": [{"role": "user", "content": "go"}],
+                    "response_format": {"type": "json_schema", "json_schema": {"name": "s", "schema": schema}},
+                },
+            },
+            lambda r: httpx.Response(200, json=openai_body('{"n": 7}')),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.json()["choices"][0]["message"]["content"]), {"n": 7})
+        self.assertEqual(len(calls), 1)
+
+    def test_stream_plus_structured_rejected_400(self):
+        # Finding 4880427964: stream=true + json_object/json_schema is an
+        # explicit 400 now, never a silent protocol switch to a JSON body.
+        for rf in (
+            {"type": "json_object"},
+            {"type": "json_schema", "json_schema": {"name": "s", "schema": DERIVER_SCHEMA}},
+        ):
+            response, calls = self.drive_app(
+                {
+                    "method": "POST",
+                    "url": "/v1/chat/completions",
+                    "headers": self.auth(),
+                    "json": {"model": "m", "messages": [], "stream": True, "response_format": rf},
+                },
+                lambda r: self.fail("upstream must not be called for stream+structured"),
+            )
+            self.assertEqual(response.status_code, 400, msg=rf["type"])
+            self.assertEqual(response.json()["error"]["type"], "invalid_request_error")
+            self.assertIn("stream=true", response.json()["error"]["message"])
+            self.assertEqual(calls, [])
+
+    def test_stream_false_plus_structured_still_works(self):
+        # The 400 keys on truthiness only: stream=false keeps the plain
+        # structured contract (and stream is dropped before forwarding,
+        # matching the reviewed round-3 wire shape).
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {"model": "m", "messages": [], "stream": False, "response_format": {"type": "json_object"}},
+            },
+            lambda r: httpx.Response(200, json=openai_body('{"a": 1}')),
+        )
+        self.assertEqual(response.status_code, 200)
+        sent = json.loads(calls[0].content)
+        self.assertNotIn("stream", sent)
+        self.assertNotIn("response_format", sent)
+
     # -- timeout contract -----------------------------------------------------
 
     def test_client_timeout_read_component_matches_env(self):
@@ -718,6 +1105,77 @@ class DisconnectTests(unittest.TestCase):
             return await shim._guarded(done(), FakeReq())
 
         self.assertEqual(asyncio.run(asyncio.wait_for(run(), timeout=5)), "value")
+
+    def test_guarded_cancels_upstream_work_on_route_cancellation(self):
+        # PR#40 finding 4880427923: when the ROUTE task itself is cancelled
+        # (server shutdown / middleware abort) there is no client response to
+        # close, and the cancellation lands on asyncio.wait inside _guarded.
+        # The old finally cancelled only the watcher, orphaning the
+        # independently scheduled upstream task. The fix cancels AND awaits
+        # both tasks before the CancelledError propagates.
+        shim = self.shim
+        flags = {"work_cancelled": False, "work_finished": False, "cancel_arrived": False}
+
+        class FakeReq:
+            async def is_disconnected(self):
+                await asyncio.sleep(3600)  # never notices anything
+                return False
+
+        async def blocked_work():
+            try:
+                await asyncio.sleep(3600)
+                flags["work_finished"] = True
+            except asyncio.CancelledError:
+                flags["work_cancelled"] = True
+                raise
+
+        async def run():
+            outer = asyncio.ensure_future(shim._guarded(blocked_work(), FakeReq()))
+            while not flags["work_cancelled"] and not outer.done():
+                await asyncio.sleep(0.005)
+                if not flags["cancel_arrived"]:
+                    outer.cancel()
+                    flags["cancel_arrived"] = True
+                    break
+            with self.assertRaises(asyncio.CancelledError):
+                await outer
+            # After _guarded's finally returns, the work task is not just
+            # cancelled-but-pending: it is fully finished.
+            return True
+
+        loop = asyncio.new_event_loop()
+        try:
+            self.assertTrue(loop.run_until_complete(asyncio.wait_for(run(), timeout=5)))
+        finally:
+            loop.close()
+        self.assertTrue(flags["work_cancelled"], "upstream work task was not cancelled")
+        self.assertFalse(flags["work_finished"])
+
+    def test_guarded_propagates_work_exception_after_cleanup(self):
+        # A work task that raises must still surface its exception, and the
+        # watcher must be torn down (not left polling forever).
+        shim = self.shim
+
+        class FakeReq:
+            def __init__(self):
+                self.polled = 0
+
+            async def is_disconnected(self):
+                self.polled += 1
+                await asyncio.sleep(shim._DISCONNECT_POLL_SECONDS)
+                return False
+
+        async def boom():
+            raise RuntimeError("upstream exploded")
+
+        req = FakeReq()
+
+        async def run():
+            with self.assertRaises(RuntimeError):
+                await shim._guarded(boom(), req)
+            return req.polled
+
+        asyncio.run(asyncio.wait_for(run(), timeout=5))
 
 
 if __name__ == "__main__":

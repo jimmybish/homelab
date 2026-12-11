@@ -12,12 +12,22 @@ engine upstream 400s on every variant of it. This bridge:
     response_format is stripped, and the plain completion is validated on the
     way back: JSON extraction (fence-strip + first balanced object), then
     jsonschema Draft 2020-12 validation, with up to SHIM_MAX_JSON_RETRIES
-    repair retries before a 502. Without response_format the request is a
-    byte-level passthrough, including stream=true SSE. Client disconnects
-    are propagated on every path: streaming aborts via body-task cancellation,
-    and each non-streaming upstream send/read is raced against a disconnect
-    watcher that cancels the in-flight operation and closes the upstream
-    connection (the shim then answers the abandoned exchange with 499).
+    repair retries before a 502. Schemas whose $refs cannot be resolved
+    locally are rejected with 400 BEFORE any upstream call: validation runs
+    against an explicit non-retrieving registry, so a remote reference can
+    never be fetched and can never escape as a 500. stream=true combined with
+    a json_object/json_schema response_format is an explicit 400 (translation
+    is inherently non-streaming and silently switching protocols would break
+    the SSE contract). Without response_format the request is a byte-level
+    passthrough, including stream=true SSE. Client disconnects are propagated
+    on every path: streaming aborts via body-task cancellation, and each
+    non-streaming upstream send/read is raced against a disconnect watcher
+    that cancels the in-flight operation and closes the upstream connection
+    (the shim then answers the abandoned exchange with 499). Route
+    cancellation (the ASGI task itself being cancelled, e.g. server shutdown
+    or middleware abort) likewise cancels and awaits the in-flight upstream
+    task in the race's finally clause, so no upstream work outlives the
+    handler.
   * GET /v1/models -- authed passthrough.
   * GET /health -- open liveness probe (no auth).
 
@@ -40,7 +50,22 @@ import os
 import re
 from contextlib import asynccontextmanager
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, exceptions as _js_exceptions
+
+# jsonschema >= 4.18 delegates $ref resolution to the `referencing` library.
+# Its default Registry NEVER fetches remote refs over the network, and this
+# shim deliberately keeps that property: validation runs against an explicit
+# empty registry (below) so a client schema containing an https:// $ref can
+# neither trigger an SSRF nor stall a worker.
+try:
+    import referencing
+    from referencing.jsonschema import DRAFT202012
+
+    _REFERENCING = True
+except ImportError:  # pragma: no cover - pinned image always ships it
+    referencing = None
+    DRAFT202012 = None
+    _REFERENCING = False
 
 # Configuration keys and defaults (the frozen env contract).
 _ENV_DEFAULTS = (
@@ -120,8 +145,16 @@ def build_system_prompt(messages, response_format):
     if instructions is None:
         return new_messages
     if new_messages and new_messages[-1].get("role") == "system":
-        existing = new_messages[-1].get("content") or ""
-        new_messages[-1]["content"] = (existing + "\n\n" + instructions).strip()
+        last = new_messages[-1]
+        existing = last.get("content") or ""
+        if isinstance(existing, list):
+            # Multimodal-style content parts: append the instructions as a
+            # new text part instead of concatenating onto the list (which
+            # raised TypeError and surfaced as a 500, PR#40 finding
+            # 4880427884).
+            last["content"] = existing + [{"type": "text", "text": instructions}]
+        else:
+            last["content"] = (str(existing) + "\n\n" + instructions).strip()
     else:
         new_messages.append({"role": "system", "content": instructions})
     return new_messages
@@ -185,11 +218,174 @@ def extract_json(content):
     return None
 
 
+class _UnresolvableSchemaRef(Exception):
+    """Internal control flow: a schema $ref cannot be resolved locally.
+
+    Raised only after classification below has proven the failure is a
+    reference-resolution problem (never a data validation error). Remote
+    $refs are NEVER fetched: the validator registry is deliberately empty,
+    matching jsonschema 4.18+ default behaviour (confirmed by live repro on
+    the pinned 4.24.0 image -- an https:// $ref raises within ~0.5s with no
+    network I/O). The shim turns this into a deterministic 400 instead of
+    letting _WrappedReferencingError escape as a 500.
+    """
+
+
+if _REFERENCING:
+    _SCHEMA_REGISTRY = referencing.Registry()  # empty: nothing to resolve, nothing to fetch
+
+
+def _validator_for_schema(schema):
+    """Draft202012Validator bound to the explicit non-retrieving registry.
+
+    Identical behaviour to a bare Draft202012Validator on jsonschema 4.18+
+    (whose default registry also never fetches); the empty registry is
+    passed explicitly so the no-network property is stated, not inherited
+    from a library default.
+    """
+    if _REFERENCING:
+        return Draft202012Validator(schema, registry=_SCHEMA_REGISTRY)
+    return Draft202012Validator(schema)  # pragma: no cover - legacy jsonschema
+
+
+def _schema_problem(exc):
+    """Classify an exception raised while validating against a client schema.
+
+    Returns None when ``exc`` is an ordinary data-validation problem (the
+    reply simply did not match the schema, which is retryable), or a
+    one-line reason string when the schema itself is unusable: invalid
+    against the metaschema, or carrying a $ref that cannot be resolved
+    without network retrieval (which the shim refuses to perform).
+    """
+    # jsonschema 4.18+ replaced RefResolutionError (deprecated) with
+    # referencing.exceptions; Unresolvable is the base of every resolution
+    # failure the library can raise (NoSuchResource, NoRemote, ...).
+    if isinstance(exc, _js_exceptions.SchemaError):
+        return str(exc).splitlines()[0]
+    if _REFERENCING and isinstance(exc, referencing.exceptions.Unresolvable):
+        return str(exc).splitlines()[0]
+    # jsonschema 4.18+ wraps referencing failures in this private class;
+    # getattr keeps a future rename from breaking the classifier outright
+    # (an unknown exception type falls through to the caller's defensive
+    # "cannot treat as data mismatch" branch instead).
+    _wrapped = getattr(_js_exceptions, "_WrappedReferencingError", None)
+    if _wrapped is not None and isinstance(exc, _wrapped):
+        return str(exc).splitlines()[0]
+    if isinstance(exc, _js_exceptions.ValidationError):
+        # A $ref keyword failed DURING validation. When the error carries
+        # nested context, the referenced (local) subschema rejected the
+        # data: an ordinary, retryable mismatch. A context-free failure on
+        # a $ref schema means the reference itself produced no resolvable
+        # subschema, so it is a schema problem. check_schema already
+        # accepted the schema, so no other failure kind can present here as
+        # a ValidationError.
+        if exc.schema.get("$ref") and not exc.context:
+            return "$ref %r cannot be resolved locally" % exc.schema.get("$ref")
+        return None
+    return None
+
+
+if _REFERENCING:
+
+    def _iter_schema_refs(resolver, resource):
+        """Yield ``(keyword, ref_uri, resolver)`` for every schema-position reference.
+
+        The walk follows referencing's DRAFT202012 applicator vocabulary
+        (``Resource.subresources()``), which is the same keyword set a
+        Draft 2020-12 validator can ever evaluate: $ref/$defs,
+        items/prefixItems/contains, properties/patternProperties/
+        additionalProperties, allOf/anyOf/oneOf, if/then/else,
+        dependentSchemas, not, unevaluated*, and friends. Both active
+        reference keywords are collected: $ref, and $dynamicRef (spec
+        8.2.3.2), whose INITIAL target resolves from the base URI scope
+        exactly like $ref; only the runtime dynamic-scope redirect happens
+        later, so probing the initial target here is sound. Annotation and
+        value keywords (examples, enum, const, default, ...) hold
+        arbitrary JSON instance data per validation-spec 6.1.2-6.1.3 and
+        9.5, so a "$ref"/"$dynamicRef" key down there is data, not a
+        reference, and is never visited. Each subschema is entered through
+        ``Resolver.in_subresource()``, which evolves the base URI for a
+        nested $id resource, so a relative ref resolves against its own
+        containing $id scope rather than one flat document-root
+        resolver.
+        """
+        contents = resource.contents
+        if isinstance(contents, dict):
+            for keyword in ("$ref", "$dynamicRef"):
+                ref = contents.get(keyword)
+                if isinstance(ref, str):
+                    yield keyword, ref, resolver
+        for sub in resource.subresources():
+            yield from _iter_schema_refs(resolver.in_subresource(sub), sub)
+
+    def _ref_resolution_problem(schema):
+        """Reason string when ``schema`` has a $ref/$dynamicRef that cannot resolve locally, else None.
+
+        check_schema only resolves refs declared with an explicit $id base, so
+        a remote $ref in an otherwise valid schema survives it; and iter_errors
+        is lazy, so a ref under an unvisited property never fires at all. This
+        probe walks the real subschema tree (see _iter_schema_refs) and
+        resolves every $ref and $dynamicRef from the resolver of its
+        containing scope, against a registry containing only the request's
+        own schema -- the same empty non-retrieving registry the validator
+        runs with. Local refs (#/..., recursive #, plain-name anchors
+        including $dynamicAnchor targets, refs under a nested $id) resolve;
+        https:// refs raise Unresolvable, which is the deterministic 400
+        path. A $dynamicRef is probed at its INITIAL target (spec 8.2.3.2:
+        resolution starts exactly like $ref from the base URI; the
+        dynamic-scope redirect can only happen if that initial target
+        resolves, so an unresolvable initial target can never validate and
+        must not burn upstream work). Ref-shaped data under annotation/value
+        keywords is instance data, not a reference, and must never trigger
+        this.
+        """
+        try:
+            resource = DRAFT202012.create_resource(schema)
+            resolver = referencing.Registry().resolver_with_root(resource)
+        except Exception as exc:
+            return "the schema could not be prepared for $ref resolution: %s: %s" % (
+                type(exc).__name__, exc,
+            )
+        try:
+            # Materialise first: any walker surprise is a schema-handling
+            # problem, never a false 400 for a ref sitting in annotation
+            # data. Metaschema-invalid docs (the only inputs that can crash
+            # subresources()) already fail check_schema upstream, so this
+            # is pure defence in depth.
+            found = list(_iter_schema_refs(resolver, resource))
+        except Exception as exc:  # pragma: no cover - defensive
+            return "the schema could not be walked for $ref resolution: %s: %s" % (
+                type(exc).__name__, exc,
+            )
+        for keyword, ref, containing_resolver in found:
+            try:
+                containing_resolver.lookup(ref)
+            except referencing.exceptions.Unresolvable:
+                return "%s %r cannot be resolved locally" % (keyword, ref)
+            except Exception as exc:  # pragma: no cover - defensive
+                return "%s %r failed to resolve: %s: %s" % (
+                    keyword, ref, type(exc).__name__, exc,
+                )
+        return None
+
+else:  # pragma: no cover - legacy jsonschema only
+
+    def _ref_resolution_problem(schema):
+        # The legacy RefResolver inside iter_errors already raises
+        # RefResolutionError for unresolvable refs, and _schema_problem
+        # classifies that as a schema problem.
+        return None
+
+
 def validate_json(obj, schema=None):
     """Validate ``obj`` against ``schema`` (Draft 2020-12).
 
     With schema=None (json_object mode) any top-level JSON object passes.
-    Returns (ok, error_message); error_message is None on success.
+    Returns (ok, error_message); error_message is None on success. Raises
+    _UnresolvableSchemaRef when the schema itself cannot be honoured (broken
+    metaschema or a non-locally-resolvable $ref); the HTTP layer turns that
+    into a 400 before any upstream call. Ordinary data mismatches return
+    (False, message) for the repair-retry loop.
     """
     if obj is None:
         return False, "no JSON object could be extracted from the reply"
@@ -203,11 +399,30 @@ def validate_json(obj, schema=None):
         # schema must report, not silently pass.
         Draft202012Validator.check_schema(schema)
     except Exception as exc:
-        # SchemaError / ResolutionError / garbage-schema TypeErrors: the
-        # caller cannot fix a broken client schema; surfaced in the 502.
-        return False, "the requested response schema is invalid: %s" % exc
-    validator = Draft202012Validator(schema)
-    error = next(iter(validator.iter_errors(obj)), None)
+        reason = _schema_problem(exc) or str(exc)
+        raise _UnresolvableSchemaRef(reason) from exc
+    # Eager, deterministic $ref check (structural walk): a lazy iter_errors
+    # pass only touches refs on the keywords it evaluates for THIS instance,
+    # so an unvisited remote $ref would sail through to the upstream call.
+    reason = _ref_resolution_problem(schema)
+    if reason is not None:
+        raise _UnresolvableSchemaRef(reason)
+    validator = _validator_for_schema(schema)
+    try:
+        error = next(iter(validator.iter_errors(obj)), None)
+    except StopIteration:
+        error = None
+    except Exception as exc:
+        # iter_errors is lazy: $ref resolution failures (including the
+        # referencing library's Unresolvable wrapped as
+        # _WrappedReferencingError) surface here, not at construction.
+        # Anything classified is a schema problem; anything not classified
+        # is a bug we cannot safely treat as a data mismatch, so it also
+        # becomes a deterministic 400 rather than an unhandled 500.
+        reason = _schema_problem(exc)
+        raise _UnresolvableSchemaRef(
+            reason if reason is not None else "%s: %s" % (type(exc).__name__, exc)
+        ) from exc
     if error is not None:
         path = "$" + "".join("[%r]" % part for part in error.absolute_path)
         return False, "%s: %s" % (path, error.message)
@@ -346,6 +561,17 @@ if WEB_STACK_AVAILABLE:
 
         The work task wins when both complete in the same tick so a finished
         upstream reply is never discarded because the client closed early.
+        Cleanup lives in the finally for BOTH tasks (PR#40 finding
+        4880427923): when the route task itself is cancelled (server
+        shutdown, middleware abort) the cancellation lands on the
+        asyncio.wait here and only this finally runs -- cancelling/awaiting
+        just the watcher used to orphan the independently scheduled upstream
+        task, which kept burning engine time with no caller left. Work and
+        watcher are both cancelled and awaited deterministically before the
+        propagating exception (_ClientGone, CancelledError, or a raised work
+        result) leaves this frame; caller cancellation semantics are
+        unchanged because the original exception still propagates after the
+        awaited cleanup completes.
         """
         work = asyncio.ensure_future(coro)
         watch = asyncio.ensure_future(_watch_disconnect(request))
@@ -354,19 +580,15 @@ if WEB_STACK_AVAILABLE:
                 {work, watch}, return_when=asyncio.FIRST_COMPLETED
             )
             if work not in done:
-                work.cancel()
-                try:
-                    await work
-                except BaseException:
-                    pass
                 raise _ClientGone() from None
             return work.result()
         finally:
-            watch.cancel()
-            try:
-                await watch
-            except BaseException:
-                pass
+            for task in (work, watch):
+                if not task.done():
+                    task.cancel()
+            # return_exceptions keeps one task's CancelledError from masking
+            # the other's cleanup; both are awaited, so nothing outlives us.
+            await asyncio.gather(work, watch, return_exceptions=True)
 
     def _client_gone():
         return _openai_error(
@@ -434,6 +656,23 @@ if WEB_STACK_AVAILABLE:
         schema = None
         if rf_type == "json_schema":
             schema = (response_format.get("json_schema") or {}).get("schema")
+        # PR#40 finding 4880427785: a schema with an unresolvable/remote $ref
+        # is deterministic and independent of the model's answer, so classify
+        # it once HERE and reject with 400 before burning any upstream
+        # generation. validate_json raises _UnresolvableSchemaRef for schema
+        # problems; ordinary data mismatches (the sentinel never matching)
+        # are the expected return and are discarded.
+        if schema is not None:
+            try:
+                validate_json({}, schema)
+            except _UnresolvableSchemaRef as exc:
+                log.warning("structured chat rejected client schema: %s", exc)
+                return _openai_error(
+                    400,
+                    "the requested response schema cannot be honoured: %s "
+                    "(remote/unresolvable $refs are never fetched; the schema "
+                    "must resolve entirely within the request)" % exc,
+                )
         base_messages = build_system_prompt(body.get("messages"), response_format)
         body["messages"] = base_messages
         try:
@@ -471,7 +710,23 @@ if WEB_STACK_AVAILABLE:
             content, error = await _reply_content(data)
             if error is None:
                 obj = extract_json(content)
-                ok, error = validate_json(obj, schema)
+                try:
+                    ok, error = validate_json(obj, schema)
+                except _UnresolvableSchemaRef as exc:
+                    # Deferred schema-resolution failure: unreachable for
+                    # $ref/$dynamicRef since the eager preflight probe walks
+                    # every schema-position reference (both keywords) before
+                    # the first upstream call, but kept as defence in depth
+                    # for any late schema problem (e.g. one only visible for
+                    # this instance). Same deterministic 400, never a 500 and
+                    # never another wasted attempt.
+                    log.warning("structured chat rejected client schema on attempt %d: %s", attempt + 1, exc)
+                    return _openai_error(
+                        400,
+                        "the requested response schema cannot be honoured: %s "
+                        "(remote/unresolvable $refs are never fetched; the schema "
+                        "must resolve entirely within the request)" % exc,
+                    )
                 if ok:
                     data["choices"][0]["message"]["content"] = json.dumps(obj, ensure_ascii=False)
                     log.info("structured chat satisfied on attempt %d (type=%s)", attempt + 1, rf_type)
@@ -580,8 +835,24 @@ if WEB_STACK_AVAILABLE:
         response_format = body.pop("response_format", None)
         rf_type = response_format.get("type") if isinstance(response_format, dict) else None
         if rf_type in ("json_object", "json_schema"):
-            # Structured translation is inherently non-streaming; the model
-            # may talk this one off, so drop stream before forwarding.
+            # PR#40 finding 4880427964: translation is inherently
+            # non-streaming (the reply must be whole before it can be
+            # validated), and silently answering a stream=true request with
+            # a JSON body switches protocols on the caller mid-negotiation.
+            # Reject the combination explicitly instead. Honcho never sends
+            # structured+stream, so this contract change is safe for the
+            # only consumer.
+            if body.get("stream"):
+                return _openai_error(
+                    400,
+                    "stream=true cannot be combined with response_format "
+                    "type %r on this shim: structured translation is "
+                    "non-streaming (the reply is validated before it is "
+                    "returned). Drop stream, or drop response_format for a "
+                    "streaming passthrough." % rf_type,
+                )
+            # Falsy stream (absent or false): drop it for wire parity with
+            # the round-3 reviewed tree before forwarding.
             body.pop("stream", None)
             return await _structured_chat(request, body, response_format)
         if rf_type is not None:
