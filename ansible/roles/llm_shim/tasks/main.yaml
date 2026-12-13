@@ -494,3 +494,6 @@
   changed_when: _homepage_service_result is changed
   notify: Restart Homepage
   when: llm_shim_configure_homepage | default(true)
+  tags:
+    - homepage
+    - homepage_config
