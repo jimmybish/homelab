@@ -46,6 +46,7 @@ import asyncio
 import hmac
 import json
 import logging
+import math
 import os
 import re
 from contextlib import asynccontextmanager
@@ -193,11 +194,45 @@ def _first_balanced_object(text):
     return None
 
 
+def _reject_non_finite(const):
+    """parse_constant hook: refuse Python-decoder-only float constants.
+
+    Python's json decoder accepts ``NaN``, ``Infinity`` and ``-Infinity``,
+    but none of them is valid JSON (RFC 8259 6), so a reply carrying them
+    must not be handed back as "extracted JSON" (PR#40 finding 4906771020).
+    parse_constant fires for exactly these three literals; raising a
+    ValueError makes the parse fail like any other malformed reply.
+    """
+    raise ValueError("reply contained non-finite JSON constant %r" % const)
+
+
+def _assert_finite(value, path="$"):
+    """Reject overflow-to-inf floats anywhere in a parsed tree.
+
+    ``1e999`` carries no NaN/Infinity literal, so parse_constant never
+    fires: Python's decoder silently produces float('inf'). Standard
+    JSON serialisers cannot reproduce that value, so the "valid" reply
+    would not be round-trippable JSON. Raises ValueError; recurses into
+    dicts/lists.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("reply contained non-finite number at %s" % path)
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _assert_finite(item, "%s[%r]" % (path, key))
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            _assert_finite(item, "%s[%d]" % (path, i))
+
+
 def extract_json(content):
     """Pull the first JSON object out of model output, or None.
 
     Code-fenced blocks are considered first (inner text), then the whole
     payload, so prose around the JSON and a prose-then-fence mix both work.
+    Non-finite values (NaN/Infinity literals or overflow such as 1e999)
+    are rejected here so the reply falls through to the repair-retry loop
+    instead of being echoed back with HTTP 200 as invalid JSON.
     """
     if not isinstance(content, str):
         return None
@@ -210,7 +245,8 @@ def extract_json(content):
         if blob is None:
             continue
         try:
-            value = json.loads(blob)
+            value = json.loads(blob, parse_constant=_reject_non_finite)
+            _assert_finite(value)
         except ValueError:
             continue
         if isinstance(value, dict):

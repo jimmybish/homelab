@@ -143,6 +143,25 @@ class HelperTests(unittest.TestCase):
         for bad in (None, 123, "", "no json at all", "{unbalanced", "[1, 2]"):
             self.assertIsNone(self.shim.extract_json(bad), msg=repr(bad))
 
+    def test_extract_json_rejects_non_finite(self):
+        # PR#40 finding 4906771020: Python's decoder accepts NaN,
+        # Infinity and -Infinity, and overflow like 1e999 becomes inf.
+        # None of those is valid JSON output (RFC 8259 6), so extraction
+        # must reject them and let the repair loop handle the reply.
+        for bad in (
+            '{"score": NaN}',
+            '{"score": Infinity}',
+            '{"score": -Infinity}',
+            '{"score": 1e999}',
+            '{"observations": [{"text": "x", "conf": NaN}]}',
+            '{"deep": {"list": [1, 1e999]}}',
+            '```json\n{"score": NaN}\n```',
+        ):
+            self.assertIsNone(self.shim.extract_json(bad), msg=bad)
+        # finite numbers, including large-but-valid ones, still extract
+        self.assertEqual(self.shim.extract_json('{"score": 1e308}'), {"score": 1e308})
+        self.assertEqual(self.shim.extract_json('{"score": -1.5}'), {"score": -1.5})
+
     def test_validate_json_object_mode(self):
         ok, err = self.shim.validate_json({"a": 1}, None)
         self.assertTrue(ok)
@@ -681,6 +700,70 @@ class EndpointTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 502)
         self.assertEqual(seen["n"], 3)  # 1 + SHIM_MAX_JSON_RETRIES
+        err = response.json()["error"]
+        self.assertEqual(err["type"], "upstream_validation_error")
+        self.assertIn("3 attempt", err["message"])
+
+    def test_non_finite_replies_enter_repair_both_modes(self):
+        # PR#40 finding 4906771020: NaN / Infinity / -Infinity literals and
+        # overflow-to-inf (1e999) pass Python's decoder but are not valid
+        # JSON. Extraction now rejects them, so BOTH response_format modes
+        # must route the reply into the repair loop, and a valid finite
+        # reply on attempt 2 returns 200.
+        bad_replies = ['{"score": NaN}', '{"score": Infinity}', '{"score": -Infinity}', '{"score": 1e999}']
+        for rf in (
+            {"type": "json_object"},
+            {"type": "json_schema", "json_schema": {"name": "o", "schema": DERIVER_SCHEMA}},
+        ):
+            for bad in bad_replies:
+                with self.subTest(type=rf["type"], reply=bad):
+                    seen = {"n": 0}
+
+                    def handler(request):
+                        idx = seen["n"]
+                        seen["n"] += 1
+                        if idx == 0:
+                            return httpx.Response(200, json=openai_body(bad))
+                        good = json.dumps({"score": 1}) if rf["type"] == "json_object" else json.dumps({"observations": []})
+                        return httpx.Response(200, json=openai_body(good))
+
+                    response, calls = self.drive_app(
+                        {
+                            "method": "POST",
+                            "url": "/v1/chat/completions",
+                            "headers": self.auth(),
+                            "json": {"model": "m", "messages": [{"role": "user", "content": "go"}], "response_format": rf},
+                        },
+                        handler,
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(seen["n"], 2)  # repair retry engaged
+                    retry_tail = json.loads(calls[1].content)["messages"][-1]
+                    self.assertEqual(retry_tail["role"], "user")
+                    self.assertIn(bad, retry_tail["content"])  # invalid reply echoed back
+                    json.loads(response.json()["choices"][0]["message"]["content"])  # strict: valid JSON
+
+    def test_non_finite_never_recoverable_exhausts_502(self):
+        # The exhausted-retry contract still applies when every attempt
+        # carries a non-finite value: 1 + SHIM_MAX_JSON_RETRIES attempts,
+        # then the existing 502 upstream_validation_error.
+        seen = {"n": 0}
+
+        def handler(request):
+            seen["n"] += 1
+            return httpx.Response(200, json=openai_body('{"score": NaN}'))
+
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {"model": "m", "messages": [], "response_format": {"type": "json_object"}},
+            },
+            handler,
+        )
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(seen["n"], 3)
         err = response.json()["error"]
         self.assertEqual(err["type"], "upstream_validation_error")
         self.assertIn("3 attempt", err["message"])
