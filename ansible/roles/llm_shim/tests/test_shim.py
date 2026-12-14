@@ -120,6 +120,16 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(out, messages)
         self.assertIsNot(out, messages)
 
+    def test_json_system_instructions_non_dict_envelope_is_empty_spec(self):
+        # PR#40 finding 4908217166 defense in depth: the helper must never
+        # AttributeError on a malformed envelope; it degrades to a
+        # schema-less (json_object-style) instruction instead.
+        for bad in ([1], "abc", 5, True, [], {}, None):
+            with self.subTest(envelope=repr(bad)):
+                out = self.shim.json_system_instructions({"type": "json_schema", "json_schema": bad})
+                self.assertIsNotNone(out)
+                self.assertIn("JSON Schema", out)
+
     def test_extract_json_clean(self):
         self.assertEqual(self.shim.extract_json('{"a": 1}'), {"a": 1})
 
@@ -1075,6 +1085,84 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(response.content, outbound)
         sent = json.loads(calls[0].content)
         self.assertEqual(sent.get("n"), 2)
+
+    # -- PR#40 finding 4908217166: malformed json_schema envelope ---------
+
+    def test_json_schema_malformed_envelope_rejected_400(self):
+        # A truthy non-dict envelope used to raise an uncaught AttributeError
+        # (HTTP 500). It must now be a 400 invalid_request_error with zero
+        # upstream burn. Falsy non-dicts ([], "", 0, false) are equally
+        # malformed and must not silently downgrade either.
+        for bad in ([1], "abc", 5, True, [], "", 0, False, 3.5):
+            with self.subTest(envelope=bad):
+                response, calls = self.drive_app(
+                    {
+                        "method": "POST",
+                        "url": "/v1/chat/completions",
+                        "headers": self.auth(),
+                        "json": {
+                            "model": "m",
+                            "messages": [{"role": "user", "content": "go"}],
+                            "response_format": {"type": "json_schema", "json_schema": bad},
+                        },
+                    },
+                    lambda r: self.fail("upstream must not be called for a malformed envelope"),
+                )
+                self.assertEqual(response.status_code, 400)
+                err = response.json()["error"]
+                self.assertEqual(err["type"], "invalid_request_error")
+                self.assertIn("json_schema must be a JSON object", err["message"])
+                self.assertEqual(calls, [])
+
+    def test_json_schema_null_envelope_keeps_json_object_behavior(self):
+        # Explicit null (and absent) envelope keeps the pre-fix contract:
+        # schema None, json_object-style validation, prompt still folded.
+        for envelope in (None, "absent"):
+            rf = {"type": "json_schema"}
+            if envelope != "absent":
+                rf["json_schema"] = envelope
+            with self.subTest(envelope=repr(envelope)):
+                response, calls = self.drive_app(
+                    {
+                        "method": "POST",
+                        "url": "/v1/chat/completions",
+                        "headers": self.auth(),
+                        "json": {
+                            "model": "m",
+                            "messages": [{"role": "user", "content": "go"}],
+                            "response_format": rf,
+                        },
+                    },
+                    lambda r: httpx.Response(200, json=openai_body('{"a": 1}')),
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(len(calls), 1)
+                sent = json.loads(calls[0].content)
+                self.assertNotIn("response_format", sent)
+                self.assertEqual(sent["messages"][-1]["role"], "system")
+
+    def test_json_schema_valid_envelope_regression(self):
+        # The reviewed dict-envelope path must survive the guard untouched.
+        reply = json.dumps({"observations": [{"text": "hi"}]})
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {
+                    "model": "m",
+                    "messages": [{"role": "user", "content": "derive"}],
+                    "response_format": {
+                        "type": "json_schema",
+                        "json_schema": {"name": "obs", "schema": DERIVER_SCHEMA, "strict": True},
+                    },
+                },
+            },
+            lambda r: httpx.Response(200, json=openai_body(reply)),
+        )
+        self.assertEqual(response.status_code, 200)
+        Draft202012Validator(DERIVER_SCHEMA).validate(json.loads(response.json()["choices"][0]["message"]["content"]))
+        self.assertEqual(len(calls), 1)
 
     # -- timeout contract -----------------------------------------------------
 

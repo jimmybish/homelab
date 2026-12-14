@@ -117,7 +117,13 @@ def json_system_instructions(response_format):
         return None
     rf_type = response_format.get("type")
     if rf_type == "json_schema":
-        spec = response_format.get("json_schema") or {}
+        # PR#40 finding 4908217166 (defense in depth): _structured_chat
+        # rejects a malformed non-dict envelope with 400 before this runs,
+        # but treat any non-dict spec as empty so no caller can ever hit
+        # AttributeError here.
+        spec = response_format.get("json_schema")
+        if not isinstance(spec, dict):
+            spec = {}
         schema = spec.get("schema")
         name = spec.get("name") or "response"
         return (
@@ -693,7 +699,20 @@ if WEB_STACK_AVAILABLE:
         rf_type = response_format.get("type")
         schema = None
         if rf_type == "json_schema":
-            schema = (response_format.get("json_schema") or {}).get("schema")
+            # PR#40 finding 4908217166: the envelope must be an object (or
+            # absent/null, which keeps json_object-style handling). A truthy
+            # non-dict used to raise AttributeError deep in the handler and
+            # surface as an HTTP 500; reject it with a 400 here, before any
+            # upstream generation is burned.
+            envelope = response_format.get("json_schema")
+            if envelope is not None and not isinstance(envelope, dict):
+                return _openai_error(
+                    400,
+                    "response_format.json_schema must be a JSON object, got "
+                    "%s (see the OpenAI structured-output schema envelope)"
+                    % type(envelope).__name__,
+                )
+            schema = (envelope or {}).get("schema")
         # PR#40 finding 4880427785: a schema with an unresolvable/remote $ref
         # is deterministic and independent of the model's answer, so classify
         # it once HERE and reject with 400 before burning any upstream
