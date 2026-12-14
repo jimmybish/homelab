@@ -18,12 +18,14 @@ engine upstream 400s on every variant of it. This bridge:
     never be fetched and can never escape as a 500. stream=true combined with
     a json_object/json_schema response_format is an explicit 400 (translation
     is inherently non-streaming and silently switching protocols would break
-    the SSE contract). Without response_format the request is a byte-level
-    passthrough, including stream=true SSE. Client disconnects are propagated
-    on every path: streaming aborts via body-task cancellation, and each
-    non-streaming upstream send/read is raced against a disconnect watcher
-    that cancels the in-flight operation and closes the upstream connection
-    (the shim then answers the abandoned exchange with 499). Route
+    the SSE contract), and so is n>1 combined with response_format (only the
+    first choice can be validated and repaired, so extra choices would ride
+    out unvalidated under a 200). Without response_format the request is a
+    byte-level passthrough, including stream=true SSE. Client disconnects are
+    propagated on every path: streaming aborts via body-task cancellation,
+    and each non-streaming upstream send/read is raced against a disconnect
+    watcher that cancels the in-flight operation and closes the upstream
+    connection (the shim then answers the abandoned exchange with 499). Route
     cancellation (the ASGI task itself being cancelled, e.g. server shutdown
     or middleware abort) likewise cancels and awaits the in-flight upstream
     task in the race's finally clause, so no upstream work outlives the
@@ -886,6 +888,23 @@ if WEB_STACK_AVAILABLE:
                     "non-streaming (the reply is validated before it is "
                     "returned). Drop stream, or drop response_format for a "
                     "streaming passthrough." % rf_type,
+                )
+            # PR#40 finding 4906771044: only the FIRST choice is validated
+            # and normalized on the structured path, so forwarding n>1
+            # would return sibling choices under a 200 without any schema
+            # guarantee. Reject the combination before any upstream burn
+            # (same reasoning as the stream 400: Honcho never sends n>1,
+            # and validating every choice would need per-choice repair
+            # loops). Absent or n<=1 stays byte-parity forwarded.
+            n = body.get("n", 1)
+            if not isinstance(n, int) or isinstance(n, bool) or n > 1:
+                return _openai_error(
+                    400,
+                    "n greater than 1 cannot be combined with response_format "
+                    "type %r on this shim: only the first choice can be "
+                    "validated and repaired (validate/repair of multiple "
+                    "choices would need per-choice retry loops). Drop n, or "
+                    "drop response_format for a passthrough." % rf_type,
                 )
             # Falsy stream (absent or false): drop it for wire parity with
             # the round-3 reviewed tree before forwarding.

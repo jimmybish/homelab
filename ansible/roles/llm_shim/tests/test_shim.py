@@ -954,6 +954,128 @@ class EndpointTests(unittest.TestCase):
         self.assertNotIn("stream", sent)
         self.assertNotIn("response_format", sent)
 
+    # -- PR#40 finding 4906771044: n>1 + structured ------------------------
+
+    def test_n_greater_than_one_plus_structured_rejected_400(self):
+        # Only the first choice is validated/normalized on the structured
+        # path, so n>1 would return unvalidated sibling choices under a 200.
+        # Reject before any upstream burn, mirroring the stream 400.
+        for rf in (
+            {"type": "json_object"},
+            {"type": "json_schema", "json_schema": {"name": "s", "schema": DERIVER_SCHEMA}},
+        ):
+            for n in (2, 3, True, "2"):
+                response, calls = self.drive_app(
+                    {
+                        "method": "POST",
+                        "url": "/v1/chat/completions",
+                        "headers": self.auth(),
+                        "json": {
+                            "model": "m",
+                            "messages": [],
+                            "n": n,
+                            "response_format": rf,
+                        },
+                    },
+                    lambda r: self.fail("upstream must not be called for n>1 structured"),
+                )
+                self.assertEqual(response.status_code, 400, msg=(rf["type"], n))
+                err = response.json()["error"]
+                self.assertEqual(err["type"], "invalid_request_error")
+                self.assertIn("n greater than 1", err["message"])
+                self.assertIn(rf["type"], err["message"])
+                self.assertEqual(calls, [])
+
+    def test_n_one_plus_structured_forwarded_unchanged(self):
+        # n=1 is exactly the validated single-choice contract: no 400, and
+        # the value is forwarded to upstream verbatim (byte-parity).
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {
+                    "model": "m",
+                    "messages": [],
+                    "n": 1,
+                    "response_format": {"type": "json_object"},
+                },
+            },
+            lambda r: httpx.Response(200, json=openai_body('{"a": 1}')),
+        )
+        self.assertEqual(response.status_code, 200)
+        sent = json.loads(calls[0].content)
+        self.assertEqual(sent.get("n"), 1)
+        self.assertNotIn("response_format", sent)
+
+    def test_n_absent_plus_structured_unchanged(self):
+        # The default (no n key) keeps the round-6 contract: forwarded
+        # without an n injected, validated single-choice response.
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {
+                    "model": "m",
+                    "messages": [],
+                    "response_format": {"type": "json_object"},
+                },
+            },
+            lambda r: httpx.Response(200, json=openai_body('{"a": 1}')),
+        )
+        self.assertEqual(response.status_code, 200)
+        sent = json.loads(calls[0].content)
+        self.assertNotIn("n", sent)
+
+    def test_n_zero_plus_structured_forwarded(self):
+        # n=0 is not >1: stays byte-parity forwarded (upstream's problem),
+        # no shim-side validation added outside the n>1 guard.
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {
+                    "model": "m",
+                    "messages": [],
+                    "n": 0,
+                    "response_format": {"type": "json_object"},
+                },
+            },
+            lambda r: httpx.Response(200, json=openai_body('{"a": 1}')),
+        )
+        self.assertEqual(response.status_code, 200)
+        sent = json.loads(calls[0].content)
+        self.assertEqual(sent.get("n"), 0)
+
+    def test_n_two_without_response_format_passthrough_untouched(self):
+        # The guard lives ONLY in the structured branch: plain requests
+        # with n=2 remain byte-level passthrough.
+        outbound = json.dumps(
+            {
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "model": "whatever",
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": "a"}, "finish_reason": "stop"},
+                    {"index": 1, "message": {"role": "assistant", "content": "b"}, "finish_reason": "stop"},
+                ],
+            }
+        ).encode()
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {"model": "m", "messages": [], "n": 2},
+            },
+            lambda r: httpx.Response(200, content=outbound, headers={"content-type": "application/json"}),
+        )
+        self.assertEqual(response.content, outbound)
+        sent = json.loads(calls[0].content)
+        self.assertEqual(sent.get("n"), 2)
+
     # -- timeout contract -----------------------------------------------------
 
     def test_client_timeout_read_component_matches_env(self):
