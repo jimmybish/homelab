@@ -472,19 +472,46 @@ if [ "$PRELOCK_MODE" = 1 ]; then
   fi
   norm_want=$(norm_rule "$(prelock_spec)")
   # Idempotency is POSITIONAL: netfilter evaluates DOCKER-USER in order, so
-  # only an exact copy AT the head is a no-op; any other head rule (or none)
-  # re-arms a fresh position-1 DROP. Duplicate copies from repeated re-arms
-  # are harmless (all are DROPs on an equal matcher) and are comment-swept
-  # by every converge success path and by --teardown.
-  first_rule=""
+  # only an exact copy AT the head of the rules that can affect THIS tuple
+  # is a no-op; any other effective head rule (or none) re-arms a fresh
+  # position-1 DROP. Duplicate copies from repeated re-arms are harmless
+  # (all are DROPs on an equal matcher) and are comment-swept by every
+  # converge success path and by --teardown.
+  # PR#40 finding 4906770968: rules that are provably inert for this
+  # service's tuple are transparent to the scan, exactly as in
+  # managed_state_live -- the peer service's EXACT jump/guard/prelock
+  # shapes (disjoint host:port tuple, token-for-token match, full peer
+  # contract wired) can never match our packets wherever they sit. Own
+  # guard/prelock copies are deliberately NOT transparent: a surviving
+  # fail-closed guard at the head must re-arm like any foreign rule.
+  first_eff=""
+  found_eff=0
+  peer_norm=()
+  if [ -n "${LLM_SHIM_PEER_PREFIX:-}" ] && [ -n "${LLM_SHIM_PEER_CHAIN:-}" ] \
+     && [ -n "${LLM_SHIM_PEER_HOST_IP:-}" ] && [ -n "${LLM_SHIM_PEER_PORTS:-}" ]; then
+    while IFS= read -r line; do
+      peer_norm+=("$line")
+    done < <(peer_keys "${LLM_SHIM_PEER_PREFIX}" "${LLM_SHIM_PEER_CHAIN}" "${LLM_SHIM_PEER_HOST_IP}")
+  fi
   while IFS= read -r line; do
     case "$line" in
       (-P\ *|-N\ *) continue ;;
     esac
-    first_rule="${line#-A DOCKER-USER }"
+    key=$(norm_rule "${line#-A DOCKER-USER }")
+    if [ "${#peer_norm[@]}" -gt 0 ]; then
+      for r in "${peer_norm[@]}"; do
+        [ "$key" = "$r" ] && continue 2
+      done
+    fi
+    # First rule that can affect this tuple decides it: our own lockdown
+    # copy at that position (with only inert-for-us rules ahead of it)
+    # already protects the tuple; anything else ahead of a copy is bypass
+    # risk (r17) and re-arms.
+    found_eff=1
+    [ "$key" = "$norm_want" ] || first_eff="$key"
     break
   done < <(ipt -S DOCKER-USER 2>/dev/null)
-  if [ -n "$first_rule" ] && [ "$(norm_rule "$first_rule")" = "$norm_want" ]; then
+  if [ "$found_eff" = 1 ] && [ -z "$first_eff" ]; then
     echo "pre-publish lockdown already installed for ${LLM_SHIM_HOST_IP}:${LLM_SHIM_PORT}"
     exit 0
   fi
