@@ -171,10 +171,21 @@ def build_system_prompt(messages, response_format):
 
 _FENCE_RE = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
+# Upper bound on the character visits spent on RECOVERY restarts inside
+# _first_balanced_object (the first scan is never capped). N unclosed "{"
+# in a malformed reply used to cost N(N+1)/2 visits, and extraction runs
+# synchronously inside the async handler, so a large malformed upstream
+# reply could stall the whole event loop (PR#40 finding 4908217141).
+# With this budget worst-case extraction work is len(text) + budget, i.e.
+# linear. 128 KiB is orders of magnitude above any realistic prose case
+# like "{oops" before a real object.
+_RECOVERY_SCAN_BUDGET = 131072
+
 
 def _first_balanced_object(text):
     """Substring of the first balanced ``{...}`` object in text, or None."""
     start = text.find("{")
+    recovery_chars = 0
     while start != -1:
         depth = 0
         in_string = False
@@ -198,6 +209,14 @@ def _first_balanced_object(text):
                     return text[start:i + 1]
         # An unbalanced brace here means the object never closed; try any
         # later "{" as a fresh start (prose like "{oops" before real JSON).
+        # Cap the total restart work: each restart re-scans to end-of-text,
+        # so without a bound a pathological run of unclosed braces costs
+        # N(N+1)/2 visits and freezes the event loop (finding 4908217141).
+        # Exhausting the budget gives up like any other unrecoverable reply
+        # and falls through to the existing repair-retry path.
+        recovery_chars += len(text) - (start + 1)
+        if recovery_chars > _RECOVERY_SCAN_BUDGET:
+            return None
         start = text.find("{", start + 1)
     return None
 

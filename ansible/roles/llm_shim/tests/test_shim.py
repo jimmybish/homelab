@@ -149,6 +149,60 @@ class HelperTests(unittest.TestCase):
         content = 'I think {oops this is prose\n```json\n{"a": 2}\n```'
         self.assertEqual(self.shim.extract_json(content), {"a": 2})
 
+    def test_extract_json_prose_oops_then_real_object_recovers(self):
+        # PR#40 finding 4908217141 documentation of preserved intent: the
+        # first "{" may be prose ("{oops"), the scan from it fails, and the
+        # recovery loop restarts from the real object's "{". One short
+        # restart stays far inside the recovery budget.
+        content = 'Sure! {oops forgot to close\n{"answer": 42}'
+        self.assertEqual(self.shim.extract_json(content), {"answer": 42})
+
+    def test_recovery_budget_abandons_pathological_brace_run(self):
+        # Same shape as the recovery case above, but so many unclosed "{"
+        # precede the object that the restart budget is exhausted: the
+        # scan gives up and returns None instead of grinding through
+        # N(N+1)/2 char visits (finding 4908217141). With a huge budget
+        # the identical text still recovers, proving the None is caused
+        # by the bound (and that recovery itself still works).
+        shim = self.shim
+        text = "{" * 300 + '{"a": 1}'
+        original = shim._RECOVERY_SCAN_BUDGET
+        try:
+            shim._RECOVERY_SCAN_BUDGET = 200
+            self.assertIsNone(shim._first_balanced_object(text))
+            self.assertIsNone(shim.extract_json(text))
+            shim._RECOVERY_SCAN_BUDGET = 10 ** 9
+            self.assertIsNotNone(shim._first_balanced_object(text))
+            self.assertEqual(shim.extract_json(text), {"a": 1})
+        finally:
+            shim._RECOVERY_SCAN_BUDGET = original
+
+    def test_recovery_budget_never_caps_first_scan(self):
+        # A large-but-valid single object is larger than the budget but
+        # must still extract: only RECOVERY restarts are capped.
+        shim = self.shim
+        big = {"k%d" % i: "v" * 40 for i in range(5000)}
+        text = "prefix " + json.dumps(big) + " suffix"
+        self.assertGreater(len(text), shim._RECOVERY_SCAN_BUDGET)
+        original = shim._RECOVERY_SCAN_BUDGET
+        try:
+            shim._RECOVERY_SCAN_BUDGET = 200
+            self.assertEqual(shim.extract_json(text), big)
+        finally:
+            shim._RECOVERY_SCAN_BUDGET = original
+
+    def test_extract_json_brace_storm_is_bounded(self):
+        # End-to-end guard for the event-loop stall: 200k unclosed "{"
+        # used to cost ~2e10 char visits (minutes) and freeze the async
+        # handler; with the budget it is ~2 full scans and returns None
+        # into the repair path. Timing cap is generous (quadratic form
+        # cannot pass); the deterministic budget tests above carry the
+        # precise contract.
+        start = time.monotonic()
+        self.assertIsNone(self.shim.extract_json("{" * 200_000))
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 10.0, msg="brace storm took %.1fs" % elapsed)
+
     def test_extract_json_none_cases(self):
         for bad in (None, 123, "", "no json at all", "{unbalanced", "[1, 2]"):
             self.assertIsNone(self.shim.extract_json(bad), msg=repr(bad))
