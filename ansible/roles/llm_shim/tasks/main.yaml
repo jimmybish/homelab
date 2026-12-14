@@ -83,6 +83,67 @@
   notify:
     - Restart LLM Shim
 
+# --- Applied-code fingerprint (PR#40 finding 4908217181) --------------------
+# shim.py is bind-mounted read-only, so a successful copy task leaves NEW
+# bytes on disk while the RUNNING uvicorn process keeps the OLD imported
+# module until something recreates the container. That restart is
+# notify-driven and only lands at the flush_handlers below the Compose
+# task; if any task between the copies and the flush fails, the notified
+# restart is discarded, and the next converge sees unchanged copies plus a
+# no-change Compose: every later assertion passes against stale code
+# (silent stale-code convergence). Fix: fingerprint the DEPLOYED build
+# inputs (content hashes of shim.py, Dockerfile, docker-compose.yaml in
+# the folder -- nothing mtime-derived, so re-copying identical content
+# cannot fool it) and compare against a stamp recording the fingerprint of
+# the last FULLY successful converge. Mismatch re-notifies the existing
+# Restart LLM Shim handler, so a mid-play failure self-heals on the NEXT
+# converge. Ordering (contract: nothing that publishes 4000 before the
+# pre-lock): this task only reads hashes; the notified handler still runs
+# at the flush, which stays AFTER the --pre-lock lockdown task below.
+# The RUNNING-code proof lives in the post-flush live check (shim.py
+# reports the sha256 of the source it imported at boot on /health), so the
+# stamp is never written for a process that was not actually recreated.
+#
+# QUOTING CONTRACT (PR#40 round-12 finding 1): every value entering the
+# script command syntax passes through the Ansible `quote` filter (shell
+# escaping, shlex.quote semantics). Hand-written single quotes are NOT an
+# argument boundary: an apostrophe inside a variable (folder path from a
+# vaulted/derived value) would break tokenisation and let the remainder
+# re-enter shell syntax. tests/test_applied_code_fingerprint.py renders
+# THESE EXACT cmd templates through Jinja + shlex.split + sh -c and proves
+# argv integrity for hostile values.
+- name: Detect unapplied llm_shim code by build-input fingerprint
+  # The shipped script hashes the three deployed build inputs, compares the
+  # digest against the stamp's code= line, and echoes llmshim_code_applied
+  # or llmshim_code_stale (steady state -> applied -> changed=false, so the
+  # idempotency gate is untouched). The stamp holds only a content hash (no
+  # secrets) and lives folder-local next to the compose file (root:
+  # docker-user 0640, vars/main.yaml), NOT world-readable in /tmp. rc!=0
+  # fails the play: an unknown applied state must never read as green.
+  ansible.builtin.script:
+    cmd: >-
+      code_stamp_check.sh
+      {{ llm_shim_folder | quote }}
+      {{ llm_shim_code_stamp_path | quote }}
+  register: llm_shim_code_state
+  changed_when: "'llmshim_code_stale' in llm_shim_code_state.stdout"
+  failed_when: llm_shim_code_state.rc != 0
+  when: not ansible_check_mode
+  notify:
+    - Restart LLM Shim
+  tags:
+    - llm_shim
+
+- name: Extract the current deployed-code fingerprint
+  # Split once here (after the strict gate above) so the stamp task below
+  # records EXACTLY the fingerprint this converge verified, with no second
+  # host read that could drift mid-play.
+  ansible.builtin.set_fact:
+    llm_shim_code_fp: "{{ llm_shim_code_state.stdout.split('fp=')[1] | trim }}"
+  when: not ansible_check_mode
+  tags:
+    - llm_shim
+
 # --- Firewall (honcho source-pinning precedent) -----------------------------
 # Never open the shim port to Anywhere. Delete the stale anywhere variant
 # first (in case an earlier pass added one), then allow only the vaulted LAN
@@ -232,6 +293,50 @@
     method: GET
     status_code: [401]
   changed_when: false
+
+- name: Verify the live container runs the deployed code
+  # Post-flush gate. Round-12 finding 2: hashing the bind-mounted
+  # /app/shim.py only proves the HOST bytes (immediately new after the
+  # copy task, even when the restart handler was discarded and uvicorn
+  # still runs the old module), and image==current-tag is trivially true
+  # when the tag never moved. This check instead asks the RUNNING process
+  # what it loaded: shim.py hashes its own source at import time and
+  # reports it on /health (code_sha). Container image + mount source are
+  # still verified for drift. A discarded handler leaves the old process
+  # reporting the OLD hash against NEW deployed bytes -> this task fails
+  # closed, and the stamp below is never written, so the next converge
+  # re-detects and re-heals. Read-only; absent container fails closed.
+  ansible.builtin.script:
+    cmd: >-
+      code_live_check.sh
+      {{ llm_shim_folder | quote }}
+      {{ ('llm-shim:' ~ llm_shim_image_tag) | quote }}
+  register: llm_shim_code_live
+  changed_when: false
+  failed_when: llm_shim_code_live.rc != 0
+  when: not ansible_check_mode
+  tags:
+    - llm_shim
+
+- name: Record the successfully-applied code fingerprint stamp
+  # LAST word on the code path: reached only when the copies, the pre-lock,
+  # the Compose converge, the restart handler, every readiness/health/auth
+  # gate, and the live-code check above have all passed. The stamp records
+  # exactly the fingerprint this converge verified (set_fact above, no
+  # second disk read). Any later failure (firewall converge/verify) is
+  # covered by its own --check drift detection and does not make the CODE
+  # state a lie. Writing the same content again reports ok (copy is
+  # content-idempotent), so steady-state converges stay at changed=0; the
+  # first converge after any drift costs exactly one stamp change.
+  ansible.builtin.copy:
+    content: "code={{ llm_shim_code_fp }}\n"
+    dest: "{{ llm_shim_code_stamp_path }}"
+    owner: root
+    group: "{{ docker_user }}"
+    mode: '0640'
+  when: not ansible_check_mode
+  tags:
+    - llm_shim
 
 - name: Deploy the DOCKER-USER llm-shim enforcement script
   ansible.builtin.copy:

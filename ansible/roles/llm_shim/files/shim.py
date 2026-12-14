@@ -45,6 +45,7 @@ jsonschema available.
 """
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -81,6 +82,23 @@ _ENV_DEFAULTS = (
     ("SHIM_PORT", "4000"),
 )
 ENV = {name: os.environ.get(name, default) for name, default in _ENV_DEFAULTS}
+
+
+# Loaded-code fingerprint (PR#40 review finding 4908217181, round-12):
+# sha256 of THIS shim.py source file, computed ONCE at import time. The
+# running uvicorn process imports this module exactly when it starts, so
+# the value is an immutable runtime fact: a bind-mounted host-file edit
+# after boot cannot change what the live process reports. The deploy role
+# exposes it on /health so the post-flush gate proves the RUNNING process
+# loaded the CURRENT deployed bytes (not just that the mount shows them),
+# which is exactly what a discarded restart handler would otherwise hide.
+# None only if the source is unreadable at import; callers fail closed.
+try:
+    with open(os.path.abspath(__file__), "rb") as _src:
+        LOADED_CODE_SHA = hashlib.sha256(_src.read()).hexdigest()
+    del _src
+except OSError:  # pragma: no cover - exotic environments only
+    LOADED_CODE_SHA = None
 
 
 def refresh_env():
@@ -862,7 +880,13 @@ if WEB_STACK_AVAILABLE:
 
     @app.get("/health")
     async def health():
-        return {"status": "ok", "model": ENV["SHIM_UPSTREAM_MODEL"] or None}
+        return {
+            "status": "ok",
+            "model": ENV["SHIM_UPSTREAM_MODEL"] or None,
+            # Immutable boot-time fact: hash of the shim.py source this
+            # process imported at startup (see LOADED_CODE_SHA above).
+            "code_sha": LOADED_CODE_SHA,
+        }
 
     @app.get("/v1/models")
     async def list_models(request: Request):

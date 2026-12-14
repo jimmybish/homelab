@@ -14,6 +14,7 @@ error propagation, and the timeout contract.
 """
 
 import asyncio
+import hashlib
 import importlib.util
 import json
 import os
@@ -551,6 +552,12 @@ class EndpointTests(unittest.TestCase):
         response, calls = self.drive_app({"method": "GET", "url": "/health"}, lambda r: httpx.Response(200))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "ok")
+        # Boot-time loaded-code fingerprint (PR#40 round-12 finding 2):
+        # /health must expose the sha256 of the source the process
+        # imported so the deploy gate can prove the RUNNING module, not
+        # just the bind-mounted bytes.
+        expected = hashlib.sha256(MODULE_PATH.read_bytes()).hexdigest()
+        self.assertEqual(response.json()["code_sha"], expected)
         self.assertEqual(calls, [])  # never touches upstream
 
     def test_chat_requires_auth(self):

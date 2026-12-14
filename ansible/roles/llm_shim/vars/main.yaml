@@ -96,3 +96,15 @@ llm_shim_state: present
 # Readiness loop for the health/listener assertions.
 llm_shim_readiness_retries: 30
 llm_shim_readiness_delay: 4
+
+# Applied-code success stamp (PR#40 finding 4908217181): records the
+# fingerprint of the build inputs from the last FULLY successful converge
+# (post-Compose, post-restart-handler, post live-code check). Contains
+# only `code=<sha256>` -- no secrets, no identifiers. Lives inside the
+# service folder (root:docker-user 0640 like the compose file it sits
+# beside, NOT world-readable) so it survives reboots (a /tmp stamp would
+# force one rebuild per boot) but is removed with the folder on
+# decommission. Compose ignores it (only docker-compose.yaml is read) and
+# the Dockerfile never COPYs it, so it cannot affect builds. Deleting it
+# by hand forces exactly one deliberate rebuild+recreate.
+llm_shim_code_stamp_path: "{{ llm_shim_folder }}/applied-code.stamp"
