@@ -40,11 +40,12 @@ Environment=LLM_SHIM_PEER_PORTS={{ llm_shim_docker_user_peer_ports }}
 Environment=LLM_SHIM_ALLOW_CIDR={{ llm_shim_ufw_source_cidr_secret }}
 {% endif %}
 ExecStart={{ llm_shim_fw_script_path }}
-# The script resolves the container address (up to 30s) for its log line
-# only; the host-tuple ruleset installs even if the container is still
-# absent after the wait (PR#40 finding 4906770948 -- RemainAfterExit means a
-# late container start would never rerun this unit). It serialises against
-# Docker's concurrent rule writes (iptables -w 30); allow headroom.
+# The script resolves the container address exactly ONCE for its log line
+# and never waits on it (PR#40 finding 4908217096); the host-tuple ruleset
+# installs immediately even if the container is still absent (PR#40 finding
+# 4906770948 -- RemainAfterExit means a late container start would never
+# rerun this unit). It serialises against Docker's concurrent rule writes
+# (iptables -w 30); TimeoutStartSec keeps headroom for that wait.
 TimeoutStartSec=180
 
 [Install]

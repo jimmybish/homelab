@@ -175,24 +175,18 @@ resolve_ip() {
 
 # Pre-lock mode must not depend on Docker at all: the container may not
 # exist yet (first deploy), and waiting for it would delay the lockdown
-# that is supposed to PRECEDE publishing. The boot-race wait is for the
-# converge/check paths only, where an absent container right after a
-# daemon restart is transient.
+# that is supposed to PRECEDE publishing. No boot-race wait is performed
+# on any path (PR#40 finding 4908217096, mirrored from roles/llm_shim):
+# the old 10x3s poll only enriched log text, while at boot it delayed
+# source-restricting rule installation while Docker was already running --
+# a real unrestricted-source window for a log-only gain. Resolve exactly
+# once; the empty-$ip handling below is unchanged.
 PRELOCK_MODE=0
 if [ "${1:-}" = "--pre-lock" ]; then
   PRELOCK_MODE=1
 fi
 
 ip=$(resolve_ip)
-if [ -z "$ip" ] && [ "$PRELOCK_MODE" = 0 ]; then
-  # Boot-race tolerance (systemd path): the container (restart policy
-  # unless-stopped) comes up alongside the daemon; give it up to 30s.
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    sleep 3
-    ip=$(resolve_ip)
-    [ -n "$ip" ] && break
-  done
-fi
 if [ -z "$ip" ] && [ "$PRELOCK_MODE" = 0 ]; then
   if [ "${1:-}" = "--check" ]; then
     echo "container $KANBAN_UI_CONTAINER not running; nothing enforced" >&2

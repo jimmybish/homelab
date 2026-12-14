@@ -48,8 +48,10 @@ Environment=KANBAN_UI_PEER_CHAIN={{ kanban_ui_docker_user_peer_chain }}
 Environment=KANBAN_UI_PEER_HOST_IP={{ ansible_default_ipv4.address }}
 Environment=KANBAN_UI_PEER_PORTS={{ kanban_ui_docker_user_peer_ports }}
 ExecStart={{ kanban_ui_fw_script_path }}
-# The script waits for the container (up to 30s) and serialises against
-# Docker's concurrent rule writes (iptables -w 30); allow headroom.
+# The script resolves the container address exactly ONCE for its log line
+# and never waits on it (PR#40 finding 4908217096, mirrored from
+# roles/llm_shim). It serialises against Docker's concurrent rule writes
+# (iptables -w 30); TimeoutStartSec keeps headroom for that wait.
 TimeoutStartSec=180
 
 [Install]

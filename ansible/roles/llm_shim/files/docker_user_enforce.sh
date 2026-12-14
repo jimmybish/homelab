@@ -229,9 +229,8 @@ resolve_ip() {
 # may not exist yet (first deploy) or may be stopped (boot gap), and the
 # managed ruleset is host-tuple pinned, so neither the lockdown nor the
 # liveness verdict needs a container address (PR#40 finding 4906770948).
-# The boot-race wait is for the converge path only, where a container
-# starting alongside the daemon is transient and worth resolving for the
-# log line; an unresolved container does NOT block installation.
+# The converge path resolves the container address exactly ONCE for the log
+# line and never waits on it (PR#40 finding 4908217096, see below).
 PRELOCK_MODE=0
 if [ "${1:-}" = "--pre-lock" ]; then
   PRELOCK_MODE=1
@@ -239,19 +238,16 @@ fi
 
 ip=""
 if [ "$PRELOCK_MODE" = 0 ] && [ "${1:-}" != "--check" ]; then
+  # PR#40 finding 4908217096: this used to poll up to 30s when the resolve
+  # came back empty, purely to enrich the container_note log text. At boot
+  # the unit runs After=docker.service with no ordering against this
+  # container's own start, so those sleeps delayed installation of the
+  # source-restricting host-tuple rules while Docker was already publishing
+  # traffic -- a real unrestricted-source window for a log-only gain. The
+  # managed ruleset is host-tuple pinned, so installation never needs $ip:
+  # resolve once, and an empty $ip simply falls through to the converge
+  # path below.
   ip=$(resolve_ip)
-  if [ -z "$ip" ]; then
-    # Boot-race tolerance (systemd path): the container (restart policy
-    # unless-stopped) comes up alongside the daemon; give it up to 30s for
-    # an accurate log line only -- an empty $ip falls through to the normal
-    # converge path below, so the published tuple is never left
-    # unrestricted waiting on a container that may start much later.
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-      sleep 3
-      ip=$(resolve_ip)
-      [ -n "$ip" ] && break
-    done
-  fi
 fi
 
 # Shared matcher for the jump and the transient guard. Pinned to the
