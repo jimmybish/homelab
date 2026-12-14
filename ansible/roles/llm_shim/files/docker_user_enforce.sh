@@ -22,6 +22,21 @@
 #     documented LAN clients the UFW source pin was always meant to cover.
 #   * everything else: DROP.
 #
+# Shared DOCKER-USER with kanban-ui (PR#40 finding 4906770968): both
+# services co-host on hermes and their converge scripts both insert their
+# managed jump at DOCKER-USER position 1, so the deploy that lands LAST
+# pushes the other's jump to position 2 -- a strict "own jump is the first
+# rule" check made deploying either service invalidate the other's check and
+# fail the play. A peer service's rules CANNOT shadow this service's tuple:
+# jump/guard/prelock match ONLY their own published port tuple (exact
+# comment + chain + conntrack fields, normalised below), so rules for a
+# different port are inert for these packets. managed_state_live therefore
+# skips the peer's EXACT guard/prelock/jump shapes (peer contract env:
+# LLM_SHIM_PEER_PREFIX / LLM_SHIM_PEER_CHAIN / LLM_SHIM_PEER_PORTS, all
+# three required to arm the tolerance; without them the strict r17 rule
+# stays) and requires the first rule that DOES constrain this tuple to be
+# this service's jump. kanban_ui's script carries the mirror-image logic.
+#
 # Invoked by:
 #   1. the llm_shim Ansible role (deploy convergence + drift check), and
 #   2. llm-shim-docker-user.service (Type=oneshot After=docker.service
@@ -70,12 +85,14 @@
 #     the jump+chain set verifies live; any mid-script failure exits
 #     non-zero with the guard still in place (restriction stays ON).
 #   --check: exit 0 when every managed rule is live IN THE EXPECTED
-#     POSITION/ORDER (managed jump first in DOCKER-USER, private chain
-#     exactly the ordered RULES), 42 otherwise -- including when the
-#     container is absent AND the rules are not live. Container presence is
-#     deliberately NOT consulted: unrestricted + container-absent is drift,
-#     not health, and once enforce installs without a container the green
-#     check must not depend on the container coming up.
+#     POSITION/ORDER (managed jump first among rules that constrain THIS
+#     service's tuple -- the peer kanban-ui guard/prelock/jump and the
+#     private chain are compared exactly, see managed_state_live; PR#40
+#     finding 4906770968), 42 otherwise -- including when the container is
+#     absent AND the rules are not live. Container presence is deliberately
+#     NOT consulted: unrestricted + container-absent is drift, not health,
+#     and once enforce installs without a container the green check must
+#     not depend on the container coming up.
 #   --teardown: remove every jump into the chain (any destination variant),
 #     any leftover llm-shim-guard DROP and any leftover llm-shim-prelock
 #     DROP, then flush + unregister the chain. Designed to run via
@@ -273,6 +290,37 @@ prelock_spec() {
   echo "-p tcp -m tcp --dport ${LLM_SHIM_PORT} -m conntrack --ctorigdst ${LLM_SHIM_HOST_IP} --ctorigdstport ${LLM_SHIM_PORT} -m comment --comment ${PRELOCK_COMMENT} -j DROP"
 }
 
+# Peer-service rule shapes (PR#40 finding 4906770968). LLM_SHIM_PEER_PREFIX
+# (comment prefix, e.g. kanban-ui), LLM_SHIM_PEER_CHAIN (jump target, e.g.
+# DOCKER-USER-KANBAN), LLM_SHIM_PEER_HOST_IP (the peer's published host
+# address) and LLM_SHIM_PEER_PORTS (space-separated published ports) are
+# wired by the role tasks and the systemd unit. When ALL are set, exact
+# normalised copies of the peer's jump/guard/prelock rules are treated as
+# inert for this service's tuple: they can only match traffic DNAT'd to the
+# peer's host:port, never to this one, so their position relative to this
+# service's jump is irrelevant. The shapes are matched TOKEN-FOR-TOKEN with
+# the peer's own spec functions (same tuple construction incl. --ctdir
+# ORIGINAL on jump/guard, absent on prelock, per roles/kanban_ui), which is
+# what keeps the r15/r17 masquerade defence: a foreign rule merely NAMED
+# like the peer (comment bundling in norm_rule) or with any field tweaked is
+# NOT skipped and still counts as drift ahead of the jump. Unset peer
+# contract -> strict own-jump-first rule unchanged.
+peer_keys() {
+  local prefix="$1" chain="$2" hostip="$3" p
+  # shellcheck disable=SC2086  # peer port list is deliberately word-split
+  # norm_rule's tr strips the FINAL newline too, so each key must be
+  # re-terminated here: without the printf wrapper all shapes of one call
+  # concatenate into a single unterminated line, the caller's read loop
+  # stores one giant blob, and no live rule ever matches a peer shape
+  # (the peer tolerance silently never engages -- caught in t_671cb3c1
+  # live testing with kanban-ui's jump ahead of the shim jump).
+  for p in ${LLM_SHIM_PEER_PORTS}; do
+    printf '%s\n' "$(norm_rule "-p tcp -m tcp --dport ${p} -m conntrack --ctdir ORIGINAL --ctorigdst ${hostip} --ctorigdstport ${p} -m comment --comment ${prefix}-jump -j ${chain}")"
+    printf '%s\n' "$(norm_rule "-p tcp -m tcp --dport ${p} -m conntrack --ctdir ORIGINAL --ctorigdst ${hostip} --ctorigdstport ${p} -m comment --comment ${prefix}-guard -j DROP")"
+    printf '%s\n' "$(norm_rule "-p tcp -m tcp --dport ${p} -m conntrack --ctorigdst ${hostip} --ctorigdstport ${p} -m comment --comment ${prefix}-prelock -j DROP")"
+  done
+}
+
 # Canonical order-insensitive key for one rule spec: rule ORDER within the
 # chain is compared strictly (that is the position property), but OPTION
 # ORDER WITHIN one rule is normalised away because `iptables -S` token
@@ -319,19 +367,32 @@ norm_rule() {
 # the restriction. This verifier compares the live `iptables -S` rendering
 # against the EXPECTED ORDERED ruleset instead:
 #   * DOCKER-USER: the managed jump must be the FIRST rule once exact
-#     transient-guard copies and exact pre-publish lockdown copies (the only
-#     shapes this script inserts, matched token-for-token) are skipped.
-#     Anything evaluated ahead of it is drift.
+#     transient-guard copies, exact pre-publish lockdown copies (the only
+#     shapes this script inserts, matched token-for-token), and exact
+#     PEER-SERVICE rules (kanban-ui's jump/guard/prelock for its disjoint
+#     tuple, PR#40 finding 4906770968 -- inert for this service's packets,
+#     matched token-for-token too) are skipped. Anything else evaluated
+#     ahead of the jump is drift.
 #   * private chain: exactly the RULES entries, in RULES order.
 # -P/-N header lines from -S are skipped.
 managed_state_live() {
-  local norm_guard norm_prelock norm_jump norm_rules=() key line i seen_jump r
+  local norm_guard norm_prelock norm_jump norm_rules=() peer_norm=() key line i seen_jump r
   norm_guard=$(norm_rule "$(guard_spec)")
   norm_prelock=$(norm_rule "$(prelock_spec)")
   norm_jump=$(norm_rule "$(jump_spec) -j ${CHAIN}")
   for r in "${RULES[@]}"; do
     norm_rules+=("$(norm_rule "${r#"${CHAIN}" }")")
   done
+  # Peer shapes only when the FULL contract is wired (role tasks and the
+  # systemd unit always provide all four; a partial contract is treated as
+  # no contract so a half-configured host can never silently widen the
+  # drift tolerance).
+  if [ -n "${LLM_SHIM_PEER_PREFIX:-}" ] && [ -n "${LLM_SHIM_PEER_CHAIN:-}" ] \
+     && [ -n "${LLM_SHIM_PEER_HOST_IP:-}" ] && [ -n "${LLM_SHIM_PEER_PORTS:-}" ]; then
+    while IFS= read -r line; do
+      peer_norm+=("$line")
+    done < <(peer_keys "${LLM_SHIM_PEER_PREFIX}" "${LLM_SHIM_PEER_CHAIN}" "${LLM_SHIM_PEER_HOST_IP}")
+  fi
   seen_jump=0
   while IFS= read -r line; do
     case "$line" in
@@ -340,7 +401,17 @@ managed_state_live() {
     key=$(norm_rule "${line#-A DOCKER-USER }")
     [ "$key" = "$norm_guard" ] && continue
     [ "$key" = "$norm_prelock" ] && continue
-    # First non-guard rule must BE the managed jump (position check).
+    if [ "${#peer_norm[@]}" -gt 0 ]; then
+      for r in "${peer_norm[@]}"; do
+        [ "$key" = "$r" ] && continue 2
+      done
+    fi
+    # First rule that constrains THIS tuple must BE the managed jump
+    # (position check). Own transient copies and exact peer-service rules
+    # (disjoint tuples, inert for these packets) are skipped above;
+    # anything else ahead of the jump -- RETURN/ACCEPT, a foreign or
+    # tweaked jump -- is drift: netfilter evaluates in order, and only the
+    # jump's chain guarantees the terminal DROP for the published tuple.
     [ "$key" = "$norm_jump" ] || return 1
     seen_jump=1
     break

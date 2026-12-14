@@ -129,6 +129,17 @@ kanban_ui_port: 9470
 # teardown switch: kanban_ui_state=absent removes jump+chain+unit+script
 # (run with --tags kanban_ui_firewall).
 kanban_ui_fw_script_path: /usr/local/sbin/kanban-ui-docker-user-enforce.sh
+
+# DOCKER-USER peer contract (PR#40 finding 4906770968): llm_shim publishes
+# its own disjoint tuple on the SAME host (both roles resolve their bind
+# address to the host primary IPv4 on hermes), so its jump/guard/prelock
+# rules can never match this service's packets and must not count as drift
+# ahead of the kanban-ui jump. Wired as KANBAN_UI_PEER_* env values into
+# the enforcement script + systemd unit; roles/llm_shim carries the
+# mirror-image contract. Ports are public facts (pii-pre-review).
+kanban_ui_docker_user_peer_prefix: llm-shim
+kanban_ui_docker_user_peer_chain: DOCKER-USER-LLMSHIM
+kanban_ui_docker_user_peer_ports: "4000"
 kanban_ui_state: present
 
 # PR#13 review finding 4331497811: when true, an ADDITIONAL verifier run

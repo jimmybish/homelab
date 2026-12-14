@@ -40,6 +40,18 @@ llm_shim_folder: "{{ docker_storage_folder }}/llm_shim"
 llm_shim_port: 4000
 llm_shim_container_port: 4000
 
+# DOCKER-USER peer contract (PR#40 finding 4906770968): kanban-ui publishes
+# its own disjoint tuple on the SAME host (both roles resolve their bind
+# address to the host primary IPv4, and both inventory groups pin hermes),
+# so its jump/guard/prelock rules can never match this service's packets and
+# must not count as drift ahead of the shim jump. The enforcement script and
+# systemd unit receive these as LLM_SHIM_PEER_* env values; the kanban_ui
+# role carries the mirror-image contract for port {{ llm_shim_port }}.
+# Ports are public facts (pii-pre-review); no host literal lives here.
+llm_shim_docker_user_peer_prefix: kanban-ui
+llm_shim_docker_user_peer_chain: DOCKER-USER-KANBAN
+llm_shim_docker_user_peer_ports: "9470"
+
 # Upstream engine (frozen plan values). Host derived from the spark inventory
 # group so no private host literal lives here; internal_domain is vaulted.
 llm_shim_upstream_port: 8888

@@ -139,6 +139,14 @@
     LLM_SHIM_HOST_IP: "{{ llm_shim_bind_ip }}"
     LLM_SHIM_ALLOW_CIDR: >-
       {{ llm_shim_ufw_source_cidr_secret if llm_shim_docker_user_allow_lan | default(true) else '' }}
+    # Peer DOCKER-USER contract (PR#40 finding 4906770968): the pre-lock
+    # steady-state probe uses managed_state_live, so it needs the peer
+    # shapes too. Both services bind the host primary IPv4 (same fact each
+    # role resolves), hence PEER_HOST_IP mirrors this host's address.
+    LLM_SHIM_PEER_PREFIX: "{{ llm_shim_docker_user_peer_prefix }}"
+    LLM_SHIM_PEER_CHAIN: "{{ llm_shim_docker_user_peer_chain }}"
+    LLM_SHIM_PEER_HOST_IP: "{{ ansible_default_ipv4.address }}"
+    LLM_SHIM_PEER_PORTS: "{{ llm_shim_docker_user_peer_ports }}"
   register: llm_shim_fw_prelock
   changed_when: "'lockdown installed' in llm_shim_fw_prelock.stdout"
   failed_when: llm_shim_fw_prelock.rc != 0
@@ -363,6 +371,12 @@
     LLM_SHIM_HOST_IP: "{{ llm_shim_bind_ip }}"
     LLM_SHIM_ALLOW_CIDR: >-
       {{ llm_shim_ufw_source_cidr_secret if llm_shim_docker_user_allow_lan | default(true) else '' }}
+    # Peer DOCKER-USER contract (PR#40 finding 4906770968) -- see the
+    # pre-lock task for the full rationale.
+    LLM_SHIM_PEER_PREFIX: "{{ llm_shim_docker_user_peer_prefix }}"
+    LLM_SHIM_PEER_CHAIN: "{{ llm_shim_docker_user_peer_chain }}"
+    LLM_SHIM_PEER_HOST_IP: "{{ ansible_default_ipv4.address }}"
+    LLM_SHIM_PEER_PORTS: "{{ llm_shim_docker_user_peer_ports }}"
   register: llm_shim_fw_converge
   changed_when: "'converged' in llm_shim_fw_converge.stdout and 'already converged' not in llm_shim_fw_converge.stdout"
   failed_when: llm_shim_fw_converge.rc != 0
@@ -394,6 +408,16 @@
     LLM_SHIM_HOST_IP: "{{ llm_shim_bind_ip }}"
     LLM_SHIM_ALLOW_CIDR: >-
       {{ llm_shim_ufw_source_cidr_secret if llm_shim_docker_user_allow_lan | default(true) else '' }}
+    # Peer DOCKER-USER contract (PR#40 finding 4906770968): the verifier
+    # must accept a kanban-ui jump/pre-lock positioned ahead of the shim
+    # jump (both converge insert at position 1, so whichever runs last
+    # pushes the other's jump down — with disjoint tuples neither can
+    # shadow the other, and demanding absolute head position made deploying
+    # one service fail the other's check).
+    LLM_SHIM_PEER_PREFIX: "{{ llm_shim_docker_user_peer_prefix }}"
+    LLM_SHIM_PEER_CHAIN: "{{ llm_shim_docker_user_peer_chain }}"
+    LLM_SHIM_PEER_HOST_IP: "{{ ansible_default_ipv4.address }}"
+    LLM_SHIM_PEER_PORTS: "{{ llm_shim_docker_user_peer_ports }}"
   register: llm_shim_fw_verify
   changed_when: false
   failed_when: llm_shim_fw_verify.rc != 0

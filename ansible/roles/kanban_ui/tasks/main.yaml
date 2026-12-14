@@ -328,6 +328,14 @@
     KANBAN_UI_PORT: "{{ kanban_ui_port }}"
     KANBAN_UI_PROXY_IP: "{{ kanban_ui_proxy_ip }}"
     KANBAN_UI_HOST_IP: "{{ kanban_ui_bind_ip }}"
+    # Peer DOCKER-USER contract (PR#40 finding 4906770968): the pre-lock
+    # steady-state probe uses managed_state_live, so it needs the peer
+    # shapes too. llm_shim binds the same host primary IPv4 on this
+    # co-hosted pair.
+    KANBAN_UI_PEER_PREFIX: "{{ kanban_ui_docker_user_peer_prefix }}"
+    KANBAN_UI_PEER_CHAIN: "{{ kanban_ui_docker_user_peer_chain }}"
+    KANBAN_UI_PEER_HOST_IP: "{{ ansible_default_ipv4.address }}"
+    KANBAN_UI_PEER_PORTS: "{{ kanban_ui_docker_user_peer_ports }}"
   register: kanban_ui_fw_prelock
   changed_when: "'lockdown installed' in kanban_ui_fw_prelock.stdout"
   failed_when: kanban_ui_fw_prelock.rc != 0
@@ -579,6 +587,12 @@
     KANBAN_UI_PORT: "{{ kanban_ui_port }}"
     KANBAN_UI_PROXY_IP: "{{ kanban_ui_proxy_ip }}"
     KANBAN_UI_HOST_IP: "{{ kanban_ui_bind_ip }}"
+    # Peer DOCKER-USER contract (PR#40 finding 4906770968) -- see the
+    # pre-lock task for the full rationale.
+    KANBAN_UI_PEER_PREFIX: "{{ kanban_ui_docker_user_peer_prefix }}"
+    KANBAN_UI_PEER_CHAIN: "{{ kanban_ui_docker_user_peer_chain }}"
+    KANBAN_UI_PEER_HOST_IP: "{{ ansible_default_ipv4.address }}"
+    KANBAN_UI_PEER_PORTS: "{{ kanban_ui_docker_user_peer_ports }}"
   register: kanban_ui_fw_converge
   changed_when: "'converged' in kanban_ui_fw_converge.stdout and 'already converged' not in kanban_ui_fw_converge.stdout"
   failed_when: kanban_ui_fw_converge.rc != 0
@@ -609,6 +623,16 @@
     KANBAN_UI_PORT: "{{ kanban_ui_port }}"
     KANBAN_UI_PROXY_IP: "{{ kanban_ui_proxy_ip }}"
     KANBAN_UI_HOST_IP: "{{ kanban_ui_bind_ip }}"
+    # Peer DOCKER-USER contract (PR#40 finding 4906770968): the verifier
+    # must accept an llm-shim jump/pre-lock positioned ahead of the
+    # kanban-ui jump (both converge insert at position 1, so whichever runs
+    # last pushes the other's jump down -- with disjoint tuples neither can
+    # shadow the other, and demanding absolute head position made deploying
+    # one service fail the other's check).
+    KANBAN_UI_PEER_PREFIX: "{{ kanban_ui_docker_user_peer_prefix }}"
+    KANBAN_UI_PEER_CHAIN: "{{ kanban_ui_docker_user_peer_chain }}"
+    KANBAN_UI_PEER_HOST_IP: "{{ ansible_default_ipv4.address }}"
+    KANBAN_UI_PEER_PORTS: "{{ kanban_ui_docker_user_peer_ports }}"
   register: kanban_ui_fw_verify
   changed_when: false
   failed_when: kanban_ui_fw_verify.rc != 0

@@ -27,6 +27,15 @@ RemainAfterExit=yes
 Environment=LLM_SHIM_CONTAINER=llm-shim
 Environment=LLM_SHIM_PORT={{ llm_shim_port }}
 Environment=LLM_SHIM_HOST_IP={{ llm_shim_bind_ip | default(ansible_default_ipv4.address) }}
+# Peer DOCKER-USER contract (PR#40 finding 4906770968): boot-time
+# convergence and drift checks must accept kanban-ui's jump/guard/prelock
+# ahead of this service's jump (disjoint tuples, inert for the shim port).
+# The peer binds the same host primary IPv4 (both roles resolve
+# ansible_default_ipv4.address on this co-hosted pair).
+Environment=LLM_SHIM_PEER_PREFIX={{ llm_shim_docker_user_peer_prefix }}
+Environment=LLM_SHIM_PEER_CHAIN={{ llm_shim_docker_user_peer_chain }}
+Environment=LLM_SHIM_PEER_HOST_IP={{ ansible_default_ipv4.address }}
+Environment=LLM_SHIM_PEER_PORTS={{ llm_shim_docker_user_peer_ports }}
 {% if llm_shim_docker_user_allow_lan | default(true) %}
 Environment=LLM_SHIM_ALLOW_CIDR={{ llm_shim_ufw_source_cidr_secret }}
 {% endif %}

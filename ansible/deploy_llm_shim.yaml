@@ -8,9 +8,25 @@
       vars:
         grafana_silence_comment: "Deploying LLM Shim"
       when: not (hostvars['localhost']['grafana_master_silence_active'] | default(false))
-  roles:
-    - llm_shim
-  post_tasks:
-    - name: Remove Grafana alert silence
-      ansible.builtin.include_tasks: tasks/grafana_remove_silence.yaml
-      when: not (hostvars['localhost']['grafana_master_silence_active'] | default(false))
+  tasks:
+    - name: Deploy LLM Shim with alert cleanup
+      # PR#40 finding 4906770997: with the role at play level and the
+      # silence teardown in post_tasks, ANY role failure (build, container
+      # health, firewall convergence, session verification) skipped
+      # post_tasks for this host, leaving the pre-task silence active until
+      # its 30-minute expiry -- suppressing every alert, precisely when a
+      # broken deploy needs attention. The shared silence matches all alert
+      # names (tasks/grafana_create_silence.yaml). Run the role inside a
+      # block and tear the silence down in always, mirroring the proven
+      # deploy_kanban_ui.yaml / deploy_hermes.yaml pattern, so a failed
+      # rollout never strands it. The teardown include stays a dynamic
+      # include of the shared file exactly as before (its tasks delegate to
+      # localhost and read hostvars['localhost']['grafana_silence_id']).
+      block:
+        - name: Apply LLM Shim role
+          ansible.builtin.include_role:
+            name: llm_shim
+      always:
+        - name: Remove Grafana alert silence
+          ansible.builtin.include_tasks: tasks/grafana_remove_silence.yaml
+          when: not (hostvars['localhost']['grafana_master_silence_active'] | default(false))

@@ -253,6 +253,33 @@ prelock_spec() {
   echo "-p tcp -m tcp --dport ${KANBAN_UI_PORT} -m conntrack --ctorigdst ${KANBAN_UI_HOST_IP} --ctorigdstport ${KANBAN_UI_PORT} -m comment --comment ${PRELOCK_COMMENT} -j DROP"
 }
 
+# Peer-service rule shapes (PR#40 finding 4906770968, shared with
+# roles/llm_shim/files/docker_user_enforce.sh). KANBAN_UI_PEER_PREFIX (llm-shim),
+# KANBAN_UI_PEER_CHAIN (DOCKER-USER-LLMSHIM), KANBAN_UI_PEER_HOST_IP and
+# KANBAN_UI_PEER_PORTS (space-separated) are wired by the role tasks and the
+# systemd unit. When ALL are set, exact normalised copies of the peer's
+# jump/guard/prelock rules are treated as inert for this service's tuple:
+# they match ONLY traffic DNAT'd to the peer's published host:port, never
+# this one's, so their position ahead of the kanban-ui jump is irrelevant.
+# Token-for-token matching preserves the round-15/17 masquerade defence: a
+# foreign rule merely NAMED like the peer is NOT skipped and still counts as
+# drift. Unset/partial peer contract -> strict own-jump-first rule unchanged.
+peer_keys() {
+  local prefix="$1" chain="$2" hostip="$3" p
+  # shellcheck disable=SC2086  # peer port list is deliberately word-split
+  # norm_rule's tr strips the FINAL newline too, so each key must be
+  # re-terminated here: without the printf wrapper all shapes of one call
+  # concatenate into a single unterminated line, the caller's read loop
+  # stores one giant blob, and no live rule ever matches a peer shape
+  # (the peer tolerance silently never engages -- caught in t_671cb3c1
+  # live testing with the shim's jump ahead of the kanban-ui jump).
+  for p in ${KANBAN_UI_PEER_PORTS}; do
+    printf '%s\n' "$(norm_rule "-p tcp -m tcp --dport ${p} -m conntrack --ctdir ORIGINAL --ctorigdst ${hostip} --ctorigdstport ${p} -m comment --comment ${prefix}-jump -j ${chain}")"
+    printf '%s\n' "$(norm_rule "-p tcp -m tcp --dport ${p} -m conntrack --ctdir ORIGINAL --ctorigdst ${hostip} --ctorigdstport ${p} -m comment --comment ${prefix}-guard -j DROP")"
+    printf '%s\n' "$(norm_rule "-p tcp -m tcp --dport ${p} -m conntrack --ctorigdst ${hostip} --ctorigdstport ${p} -m comment --comment ${prefix}-prelock -j DROP")"
+  done
+}
+
 # Canonical order-insensitive key for one rule spec: rule ORDER within the
 # chain is compared strictly (that is the position property the finding is
 # about), but OPTION ORDER WITHIN one rule is normalised away, because
@@ -329,13 +356,23 @@ norm_rule() {
 # -P/-N header lines from -S are skipped. Output is small (single-service
 # chains), so the read loops never risk a blocked process substitution.
 managed_state_live() {
-  local norm_guard norm_prelock norm_jump norm_rules=() key line i seen_jump r
+  local norm_guard norm_prelock norm_jump norm_rules=() peer_norm=() key line i seen_jump r
   norm_guard=$(norm_rule "$(guard_spec)")
   norm_prelock=$(norm_rule "$(prelock_spec)")
   norm_jump=$(norm_rule "$(jump_spec) -j ${CHAIN}")
   for r in "${RULES[@]}"; do
     norm_rules+=("$(norm_rule "${r#"${CHAIN}" }")")
   done
+  # Peer shapes only when the FULL contract is wired (role tasks and the
+  # systemd unit always provide all four; a partial contract is treated as
+  # no contract so a half-configured host can never silently widen the
+  # drift tolerance).
+  if [ -n "${KANBAN_UI_PEER_PREFIX:-}" ] && [ -n "${KANBAN_UI_PEER_CHAIN:-}" ] \
+     && [ -n "${KANBAN_UI_PEER_HOST_IP:-}" ] && [ -n "${KANBAN_UI_PEER_PORTS:-}" ]; then
+    while IFS= read -r line; do
+      peer_norm+=("$line")
+    done < <(peer_keys "${KANBAN_UI_PEER_PREFIX}" "${KANBAN_UI_PEER_CHAIN}" "${KANBAN_UI_PEER_HOST_IP}")
+  fi
   seen_jump=0
   while IFS= read -r line; do
     case "$line" in
@@ -344,8 +381,15 @@ managed_state_live() {
     key=$(norm_rule "${line#-A DOCKER-USER }")
     [ "$key" = "$norm_guard" ] && continue
     [ "$key" = "$norm_prelock" ] && continue
-    # First non-guard rule must BE the managed jump (position check).
-    # Anything ahead of the jump -- however harmless it looks -- is drift:
+    if [ "${#peer_norm[@]}" -gt 0 ]; then
+      for r in "${peer_norm[@]}"; do
+        [ "$key" = "$r" ] && continue 2
+      done
+    fi
+    # First rule that constrains THIS tuple must BE the managed jump
+    # (position check). Own transient copies and exact peer-service rules
+    # (disjoint tuples, inert for these packets) are skipped above;
+    # anything ahead of the jump -- however it looks -- is drift:
     # netfilter evaluates in order, and only the jump's chain guarantees
     # the terminal DROP for the published tuple.
     [ "$key" = "$norm_jump" ] || return 1
