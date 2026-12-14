@@ -36,9 +36,9 @@
 # syntax by the caller): LLM_SHIM_CONTAINER, LLM_SHIM_PORT,
 # LLM_SHIM_HOST_IP (the published host address; required by every mode
 # except --teardown), LLM_SHIM_ALLOW_CIDR (optional IPv4 CIDR of LAN
-# clients). The container address is resolved from the live Docker API only
-# to decide whether a container exists at all (nothing published -> nothing
-# to enforce); the permanent matchers never embed it.
+# clients). The container address is resolved from the live Docker API for
+# log messages ONLY; the permanent matchers never embed it and no decision
+# depends on it (PR#40 finding 4906770948).
 #
 # Modes:
 #   --pre-lock: install the fail-closed PRE-PUBLISH lockdown BEFORE the
@@ -56,8 +56,12 @@
 #     a successful converge (after the managed jump+chain verify live) or
 #     --teardown.
 #   enforce (default): idempotent converge; exit 0 always unless an
-#     iptables operation itself fails (a missing container is not a failure:
-#     nothing is published, nothing to enforce). Reconvergence is
+#     iptables operation itself fails. The ruleset is pinned to the fixed
+#     published host tuple via conntrack, so it installs WITHOUT a running
+#     container (PR#40 finding 4906770948): the boot-time oneshot
+#     (RemainAfterExit=yes) must not exit green with the port unrestricted
+#     when the container starts late -- a later container start never reruns
+#     the unit, so the guard must land at boot regardless. Reconvergence is
 #     FAIL-CLOSED: before the stale jump is removed, a temporary
 #     service-scoped DROP matching the same original host tuple (-m comment
 #     llm-shim-guard) is inserted at DOCKER-USER position 1, so the
@@ -67,9 +71,11 @@
 #     non-zero with the guard still in place (restriction stays ON).
 #   --check: exit 0 when every managed rule is live IN THE EXPECTED
 #     POSITION/ORDER (managed jump first in DOCKER-USER, private chain
-#     exactly the ordered RULES), 42 on drift, 44 when the container is not
-#     running (nothing published, nothing enforced). The transient guard is
-#     deliberately NOT part of the managed live set.
+#     exactly the ordered RULES), 42 otherwise -- including when the
+#     container is absent AND the rules are not live. Container presence is
+#     deliberately NOT consulted: unrestricted + container-absent is drift,
+#     not health, and once enforce installs without a container the green
+#     check must not depend on the container coming up.
 #   --teardown: remove every jump into the chain (any destination variant),
 #     any leftover llm-shim-guard DROP and any leftover llm-shim-prelock
 #     DROP, then flush + unregister the chain. Designed to run via
@@ -202,33 +208,33 @@ resolve_ip() {
     "$LLM_SHIM_CONTAINER" 2>/dev/null | awk '{print $1}'
 }
 
-# Pre-lock mode must not depend on Docker at all: the container may not
-# exist yet (first deploy), and waiting for it would delay the lockdown that
-# is supposed to PRECEDE publishing. The boot-race wait is for the
-# converge/check paths only, where an absent container right after a daemon
-# restart is transient.
+# Pre-lock and --check modes never depend on Docker at all: the container
+# may not exist yet (first deploy) or may be stopped (boot gap), and the
+# managed ruleset is host-tuple pinned, so neither the lockdown nor the
+# liveness verdict needs a container address (PR#40 finding 4906770948).
+# The boot-race wait is for the converge path only, where a container
+# starting alongside the daemon is transient and worth resolving for the
+# log line; an unresolved container does NOT block installation.
 PRELOCK_MODE=0
 if [ "${1:-}" = "--pre-lock" ]; then
   PRELOCK_MODE=1
 fi
 
-ip=$(resolve_ip)
-if [ -z "$ip" ] && [ "$PRELOCK_MODE" = 0 ]; then
-  # Boot-race tolerance (systemd path): the container (restart policy
-  # unless-stopped) comes up alongside the daemon; give it up to 30s.
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    sleep 3
-    ip=$(resolve_ip)
-    [ -n "$ip" ] && break
-  done
-fi
-if [ -z "$ip" ] && [ "$PRELOCK_MODE" = 0 ]; then
-  if [ "${1:-}" = "--check" ]; then
-    echo "container $LLM_SHIM_CONTAINER not running; nothing enforced" >&2
-    exit 44
+ip=""
+if [ "$PRELOCK_MODE" = 0 ] && [ "${1:-}" != "--check" ]; then
+  ip=$(resolve_ip)
+  if [ -z "$ip" ]; then
+    # Boot-race tolerance (systemd path): the container (restart policy
+    # unless-stopped) comes up alongside the daemon; give it up to 30s for
+    # an accurate log line only -- an empty $ip falls through to the normal
+    # converge path below, so the published tuple is never left
+    # unrestricted waiting on a container that may start much later.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      sleep 3
+      ip=$(resolve_ip)
+      [ -n "$ip" ] && break
+    done
   fi
-  echo "container $LLM_SHIM_CONTAINER not running; nothing published to enforce"
-  exit 0
 fi
 
 # Shared matcher for the jump and the transient guard. Pinned to the
@@ -420,6 +426,17 @@ if [ "$PRELOCK_MODE" = 1 ]; then
   exit 0
 fi
 
+# Shared suffix for enforce-mode log lines: cites the fixed published host
+# tuple (what the rules actually match) and labels the container address as
+# informational only.
+container_note() {
+  if [ -n "$ip" ]; then
+    echo "container ${ip}"
+  else
+    echo "container absent"
+  fi
+}
+
 if managed_state_live; then
   # Exact managed state already live: touch nothing (byte-stable rerun).
   # A leftover guard or pre-publish lockdown from an earlier failed run is
@@ -433,7 +450,7 @@ if managed_state_live; then
     echo "stale pre-publish lockdown removal did not take effect" >&2
     exit 1
   }
-  echo "DOCKER-USER-LLMSHIM already converged for ${ip}:${LLM_SHIM_PORT}"
+  echo "DOCKER-USER-LLMSHIM already converged for ${LLM_SHIM_HOST_IP}:${LLM_SHIM_PORT} ($(container_note))"
   exit 0
 fi
 
@@ -492,4 +509,4 @@ sweep_comment "$PRELOCK_COMMENT" || {
   exit 1
 }
 
-echo "converged DOCKER-USER-LLMSHIM for ${ip}:${LLM_SHIM_PORT}"
+echo "converged DOCKER-USER-LLMSHIM for ${LLM_SHIM_HOST_IP}:${LLM_SHIM_PORT} ($(container_note))"
