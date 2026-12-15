@@ -17,6 +17,7 @@ exclude_paths:
   - roles/jellyfin/tasks/tasks/
   - roles/jellyseerr/tasks/tasks/
   - roles/kanban_ui/tasks/tasks/
+  - roles/llm_shim/tasks/tasks/
   - roles/maintainerr/tasks/tasks/
   - roles/n8n/tasks/tasks/
   - roles/paperless_ngx/tasks/tasks/

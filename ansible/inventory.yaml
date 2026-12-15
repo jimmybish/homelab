@@ -195,6 +195,12 @@ open_webui_host:
   hosts:
     hermes:
 
+# LLM response_format translation shim (LAN-only API on :4000; honcho-host
+# colocation per card t_3543900a)
+llm_shim_host:
+  hosts:
+    hermes:
+
 # SearXNG
 searxng_host:
   hosts:

@@ -307,8 +307,9 @@ sys.exit(1)
 
 
 FAKE_SLEEP = r'''#!/bin/sh
-# Accelerate the script's boot-race `sleep 3` loop: the wait LOOP itself
-# (iterations, ordering) stays real; wall time does not.
+# Vestigial safety net (PR#40 finding 4908217096 removed the script's
+# boot-race sleep loop): the script no longer sleeps, but if a wait ever
+# regresses into it, keep test wall time flat instead of hanging.
 exec /bin/sleep 0.01
 '''
 

@@ -229,6 +229,10 @@ internal_tracearr_direct_url: "http://{{ tracearr_host }}:3001"
 # (owner directive 2026-09-17); resolved value unchanged.
 internal_sparky_url: "http://{{ litellm_host }}.{{ internal_domain }}:4000"
 
+# LLM response_format translation shim (card t_3543900a) - LAN-only, direct
+# port (no SWAG/DNS), host pinned in the llm_shim_host inventory group.
+internal_llm_shim_url: "http://{{ groups['llm_shim_host'][0] }}.{{ internal_domain }}:4000"
+
 # --------------------------------------------------------------------------
 # External URLs
 # --------------------------------------------------------------------------
@@ -934,3 +938,44 @@ kanban_ui_proxy_secret: !vault |
           62313466353863313736623630653339313136343232316530376163623637623134346336313463
           62353430393538323432623738663061366139393031343961303333383063363564303630623263
           62613962386139333730
+
+# --------------------------------------------------------------------------
+# LLM response_format translation shim (card t_3543900a) - LAN-only FastAPI
+# shim on hermes :4000 bridging structured-output calls to the spark
+# TensorFold engine. Consumed by roles/llm_shim (compose env + UFW).
+# Minted 2026-12-10 (Dev B card t_24f0b048) via
+#   ansible-vault encrypt_string --vault-password-file ~/ansible_key \
+#     --stdin-name '<var>'   (values piped via stdin, never argv;
+#   decrypt-verified round-trip before publishing).
+# llm_shim_api_key: bearer token clients present (Honcho-style
+#   sk-llmshim-<32hex>). llm_shim_upstream_key: non-empty placeholder
+#   re-encrypted from honcho_llm_api_key (byte-identical plaintext;
+#   upstream engine enforces no API key). llm_shim_ufw_source_cidr_
+#   secret: LAN CIDR re-encrypted from honcho_ufw_source_cidr_secret
+#   (private-topology value vaulted per pii-pre-review).
+# --------------------------------------------------------------------------
+llm_shim_api_key: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          64633135656533383538343262346636396533383133643431326238383332323030383831336232
+          6530383365623535353333373032636666313531383161310a613330663431613666646366376466
+          33356663663233363535373265393733313164313933393432316432646562333030303165613962
+          3635336331643331630a313838393330373738613637326531383239356463633961353066343466
+          65633238636163393466306336613666353439323138363431336433663033303336623335646462
+          6537636436613738343831623565376466666563346430393865
+
+llm_shim_upstream_key: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          39383332356538363538663035653033623666653764643663643464306361313739346339373033
+          3365376538363537333833363861623763373139383766330a663566363132393834336264386561
+          32313737626437396138383738643761633637663533346238313564336339663933353865373838
+          3361616531376334620a366336306638343833373336303264326131653734373538633837656465
+          62666465333562313239376437323839363130303434356631333234316231346361396236323531
+          3161363033633230326232393431616462383730626666353566
+
+llm_shim_ufw_source_cidr_secret: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          61643736383536623364353933316234666335623736363831653163666333653065653936386631
+          6537366237656637323432323538333633316534376365360a653761363865393130353230353531
+          61643237373937633735653531363962323838326162383139383565623337353936616438633239
+          3338636635316635660a613565356665393038346461343036313836626330316164363466613835
+          3731
