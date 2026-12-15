@@ -38,6 +38,7 @@ services:
       SHIM_UPSTREAM_MODEL: "{{ llm_shim_upstream_model }}"
       SHIM_TIMEOUT_SECONDS: "{{ llm_shim_timeout_seconds }}"
       SHIM_MAX_JSON_RETRIES: "{{ llm_shim_max_json_retries }}"
+      SHIM_STRUCTURED_MAX_TOKENS: "{{ llm_shim_structured_max_tokens }}"
       SHIM_PORT: "{{ llm_shim_container_port }}"
     ports:
       # LAN-only bind: the docker-proxy listens on the host's primary LAN
