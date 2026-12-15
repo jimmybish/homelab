@@ -502,6 +502,21 @@ class HelperTests(unittest.TestCase):
         # fails closed with no configured key (mis-deploy must not run open)
         self.assertFalse(check("Bearer shim-key-value", ""))
 
+    def test_check_bearer_value_non_ascii_token_rejected(self):
+        # PR review finding 4924613428: hmac.compare_digest raises TypeError
+        # on non-ASCII str inputs, so a latin-1-decoded header token used to
+        # surface as a 500. check_bearer_value must return False, no raise.
+        check = self.shim.check_bearer_value
+        self.assertFalse(check("Bearer \u00ff", "shim-key-value"))  # no TypeError
+        self.assertFalse(check("Bearer \u00e9\u00e0\u00fc", "shim-key-value"))
+        self.assertFalse(check("\u00fc\u00fcu00fc shim-key-value", "shim-key-value"))
+        # non-ASCII scheme with an otherwise-correct token still rejected
+        self.assertFalse(check("\uff2bear\uff45r shim-key-value", "shim-key-value"))
+        self.assertFalse(check("Token \u00fc", "shim-key-value"))  # bogus scheme + non-ASCII
+        # correct ASCII token still True; wrong ASCII token still False
+        self.assertTrue(check("Bearer shim-key-value", "shim-key-value"))
+        self.assertFalse(check("Bearer wrong", "shim-key-value"))
+
 
 class EndpointTests(unittest.TestCase):
     """Full-app tests with the upstream faked at the transport layer.
