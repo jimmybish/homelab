@@ -1,0 +1,21 @@
+---
+# Handlers for Spark OS configuration role
+- name: Restart SSH
+  ansible.builtin.service:
+    name: ssh
+    state: restarted
+
+- name: Restart chrony
+  ansible.builtin.service:
+    name: chrony
+    state: restarted
+
+- name: Apply netplan
+  ansible.builtin.command:
+    cmd: netplan apply
+  changed_when: true
+
+- name: Reload NFS exports
+  ansible.builtin.command:
+    cmd: exportfs -ra
+  changed_when: true

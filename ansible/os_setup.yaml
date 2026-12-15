@@ -1,9 +1,29 @@
 ---
 - name: Initial OS Configuration
-  hosts: ubuntu:debian
+  hosts: ubuntu:debian:!spark
   become: true
+  pre_tasks:
+    - name: Remove legacy unsigned Docker apt repository files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/download_docker_com_linux_ubuntu.list
+        - /etc/apt/sources.list.d/download_docker_com_linux_debian.list
+      when:
+        - ansible_os_family == "Debian"
+        - docker_manage_installation | default(true) | bool
+      tags:
+        - docker_repository_cleanup
   roles:
     - os_configure
+    - docker
+
+- name: Configure Spark hosts
+  hosts: spark
+  become: true
+  roles:
+    - spark
     - docker
 
 - name: Deploy Alloy

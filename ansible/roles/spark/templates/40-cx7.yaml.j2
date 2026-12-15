@@ -1,0 +1,13 @@
+# Managed by Ansible (spark role)
+network:
+  version: 2
+  ethernets:
+{% for iface, addr in (spark_cx7_interfaces[inventory_hostname] | default({})).items() %}
+    {{ iface }}:
+      dhcp4: false
+      dhcp6: false
+      link-local: []
+      mtu: {{ spark_cx7_mtu }}
+      addresses:
+        - {{ addr }}
+{% endfor %}

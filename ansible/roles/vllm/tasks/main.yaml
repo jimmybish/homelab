@@ -6,6 +6,51 @@
     proto: tcp
   when: ansible_os_family == "Debian"
 
+- name: Resolve Sparkrun inter-node addresses
+  ansible.builtin.set_fact:
+    vllm_sparkrun_inter_node_addresses: "{{ vllm_resolved_inter_node_addresses | from_json }}"
+  vars:
+    vllm_resolved_inter_node_addresses: >-
+      {%- set ns = namespace(addrs={}) -%}
+      {%- for host in (groups['spark'] | default([])) -%}
+        {%- set fact_ip = (hostvars[host].get('ansible_default_ipv4') or {}).get('address', '') | string | trim -%}
+        {%- if fact_ip | length > 0 -%}
+          {%- set resolved_ip = fact_ip -%}
+        {%- else -%}
+          {%- set short_ip = lookup('community.general.dig', host) | string | trim -%}
+          {%- if (short_ip in ['', '127.0.1.1', 'NXDOMAIN'] or short_ip.startswith('127.'))
+                 and (internal_domain | default('') | length > 0) -%}
+            {%- set resolved_ip = lookup('community.general.dig', host ~ '.' ~ internal_domain) | string | trim -%}
+          {%- else -%}
+            {%- set resolved_ip = short_ip -%}
+          {%- endif -%}
+        {%- endif -%}
+        {%- set _ = ns.addrs.update({host: resolved_ip}) -%}
+      {%- endfor -%}
+      {{ ns.addrs | to_json }}
+  when:
+    - ansible_os_family == "Debian"
+    - vllm_sparkrun_inter_node_addresses is not defined
+
+- name: Validate resolved Sparkrun inter-node IPv4 addresses
+  ansible.builtin.assert:
+    that:
+      - item.value is string
+      - item.value | length > 0
+      - item.value != 'NXDOMAIN'
+      - item.value != '127.0.1.1'
+      - not (item.value is match('^127\\.'))
+      - item.value is match('^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$')
+    fail_msg: >-
+      Spark host '{{ item.key }}' did not resolve to a valid IPv4 address
+      (got '{{ item.value }}'). Ensure host facts or internal DNS are available,
+      or explicitly set vllm_sparkrun_inter_node_addresses.
+    quiet: true
+  loop: "{{ vllm_sparkrun_inter_node_addresses | dict2items }}"
+  loop_control:
+    label: "{{ item.key }} -> {{ item.value }}"
+  when: ansible_os_family == "Debian"
+
 - name: Allow Sparkrun inter-node ports through UFW
   community.general.ufw:
     rule: allow

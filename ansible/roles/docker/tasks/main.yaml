@@ -35,6 +35,17 @@
     mode: "0644"
   when: docker_manage_installation | default(true) | bool
 
+- name: Remove legacy unsigned Docker apt repository files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/apt/sources.list.d/download_docker_com_linux_ubuntu.list
+    - /etc/apt/sources.list.d/download_docker_com_linux_debian.list
+  when: docker_manage_installation | default(true) | bool
+  tags:
+    - docker_repository_cleanup
+
 - name: Remove role-managed Docker apt repository when installation is externally managed
   ansible.builtin.file:
     path: /etc/apt/sources.list.d/docker.list
@@ -118,7 +129,7 @@
       - docker
       - "{{ docker_user }}"
     append: true
-  loop: "{{ [os_configure_agent_user, owning_user] | unique }}"
+  loop: "{{ [agent_user, owning_user] | unique }}"
   loop_control:
     label: "managed Docker user"
   throttle: 1
