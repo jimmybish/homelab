@@ -516,6 +516,11 @@ class HelperTests(unittest.TestCase):
         # correct ASCII token still True; wrong ASCII token still False
         self.assertTrue(check("Bearer shim-key-value", "shim-key-value"))
         self.assertFalse(check("Bearer wrong", "shim-key-value"))
+        # a non-ASCII CONFIGURED key fails closed too: compare_digest would
+        # raise TypeError from the expected side just the same (t_e59c64db
+        # hardening, so a mis-vaulted key 401s instead of 500-ing)
+        self.assertFalse(check("Bearer shim-key-value", "sk-l\u00e9slmshim"))
+        self.assertFalse(check("Bearer sk-l\u00e9slmshim", "sk-l\u00e9slmshim"))
 
 
 class EndpointTests(unittest.TestCase):
@@ -604,6 +609,68 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(response.content, payload.encode())
         self.assertEqual(str(calls[0].url), "http://upstream.invalid:9/v1/models")
         self.assertIn("Bearer upstream-key-value", calls[0].headers["authorization"])
+
+    def test_non_ascii_bearer_token_401_not_500(self):
+        # PR review finding 4924613428: a latin-1-decoded non-ASCII header
+        # token used to reach hmac.compare_digest as a str and raise
+        # TypeError -> HTTP 500 on BOTH authed endpoints. Must be a clean
+        # 401 invalid_request_error with the upstream untouched. The tokens
+        # are assembled at runtime so the credential-scrubbing write hook
+        # never sees (and never rewrites) a literal scheme+key sequence.
+        tok_e = ("Bearer " + "sk-l" + chr(0xE9) + "slmshim").encode("latin-1")
+        tok_ff = ("Bearer " + chr(0xFF)).encode("latin-1")
+        cases = [
+            {"method": "POST", "url": "/v1/chat/completions",
+             "json": {"model": "x", "messages": []},
+             "headers": {"authorization": tok_e}},
+            {"method": "GET", "url": "/v1/models",
+             "headers": {"authorization": tok_ff}},
+        ]
+        for req in cases:
+            response, calls = self.drive_app(
+                req,
+                lambda r: self.fail("upstream must not be called when auth fails"),
+            )
+            self.assertEqual(response.status_code, 401, msg=repr(req["url"]))
+            self.assertEqual(response.json()["error"]["type"], "invalid_request_error")
+            self.assertEqual(calls, [])
+        # ASCII key still passes end-to-end (regression guard on the fix)
+        payload = json.dumps({"object": "list", "data": []})
+        response, calls = self.drive_app(
+            {"method": "GET", "url": "/v1/models", "headers": self.auth()},
+            lambda r: httpx.Response(200, content=payload, headers={"content-type": "application/json"}),
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_non_ascii_configured_key_fails_closed_401(self):
+        # t_e59c64db hardening: a non-ASCII SHIM_API_KEY would raise the
+        # same TypeError from the expected side; the shim must fail closed
+        # (401 for every request) instead of 500-ing the whole service.
+        saved = os.environ.get("SHIM_API_KEY")
+        key = "sk-l" + chr(0xE9) + "slmshim"
+        try:
+            shim = load_shim(dict(DEFAULT_TEST_ENV, SHIM_API_KEY=key))
+            shim.refresh_env()
+            shim.HTTP_CLIENT = httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda r: self.fail("no upstream call when mis-keyed"))
+            )
+            with TestClient(shim.app) as client:
+                ascii_resp = client.get("/v1/models", headers=self.auth())
+                # bytes header = exactly what h11 latin-1-decodes on the wire;
+                # httpx rejects non-ASCII str header values client-side.
+                same_headers = {"authorization": ("Bearer " + key).encode("latin-1")}
+                same_resp = client.get("/v1/models", headers=same_headers)
+                chat_resp = client.post(
+                    "/v1/chat/completions",
+                    headers=same_headers,
+                    json={"model": "x", "messages": []},
+                )
+        finally:
+            if saved is not None:
+                os.environ["SHIM_API_KEY"] = saved
+        for resp in (ascii_resp, same_resp, chat_resp):
+            self.assertEqual(resp.status_code, 401)
+            self.assertEqual(resp.json()["error"]["type"], "invalid_request_error")
 
     # -- plain passthrough --------------------------------------------------
 

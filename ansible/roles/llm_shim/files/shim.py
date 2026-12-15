@@ -540,9 +540,11 @@ def check_bearer_value(authorization, expected_key):
         return False
     # PR review finding 4924613428: hmac.compare_digest raises TypeError on
     # non-ASCII str inputs. Header bytes arrive latin-1-decoded (h11), so a
-    # raw non-ASCII token would escape as a 500 on every authed endpoint.
-    # Reject non-ASCII tokens outright; ASCII compare stays constant-time.
-    if not token.strip().isascii():
+    # raw non-ASCII token escaped as a 500 on every authed endpoint; a
+    # mis-vaulted non-ASCII SHIM_API_KEY has the same effect from the other
+    # side (t_e59c64db hardening). Fail closed for either non-conforming
+    # credential; the ASCII compare stays constant-time.
+    if not token.strip().isascii() or not expected.isascii():
         return False
     return hmac.compare_digest(token.strip(), expected)
 
