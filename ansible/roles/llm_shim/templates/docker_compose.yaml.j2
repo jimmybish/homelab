@@ -1,0 +1,69 @@
+---
+# LLM response_format translation shim (card t_3543900a).
+# Local-build image (tronbyt_vllm_thinking pattern): the build context is the
+# deploy folder, where the role copies Dockerfile + shim.py. shim.py is also
+# bind-mounted read-only so script edits take effect on restart without a
+# rebuild; the COPY in the Dockerfile keeps the image standalone-usable.
+# LAN-only publish (honcho pattern): docker-proxy binds the host port to the
+# deployment host's LAN address, never 0.0.0.0.
+# The frozen SHIM_* env contract must stay in sync with _ENV_DEFAULTS in
+# files/shim.py (Dev A card t_c3feec87).
+
+x-llm-shim-logging: &llm-shim-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+    compress: "true"
+
+services:
+  llm-shim:
+    build:
+      context: "{{ llm_shim_folder }}"
+      dockerfile: Dockerfile
+    image: llm-shim:{{ llm_shim_image_tag }}
+    container_name: llm-shim
+    restart: unless-stopped
+    environment:
+      TZ: "{{ timezone }}"
+      # Upstream TensorFold engine on spark (inventory-derived host, vaulted
+      # internal domain). The engine enforces no API key; the non-empty
+      # SHIM_UPSTREAM_API_KEY is a transport placeholder (honcho
+      # llm_api_key precedent).
+      SHIM_UPSTREAM_BASE_URL: "{{ llm_shim_upstream_base_url }}"
+      SHIM_UPSTREAM_API_KEY: "{{ llm_shim_upstream_key }}"
+      # Bearer token clients must present (constant-time compared; the shim
+      # fails closed if empty).
+      SHIM_API_KEY: "{{ llm_shim_api_key }}"
+      SHIM_UPSTREAM_MODEL: "{{ llm_shim_upstream_model }}"
+      SHIM_TIMEOUT_SECONDS: "{{ llm_shim_timeout_seconds }}"
+      SHIM_MAX_JSON_RETRIES: "{{ llm_shim_max_json_retries }}"
+      SHIM_PORT: "{{ llm_shim_container_port }}"
+    ports:
+      # LAN-only bind: the docker-proxy listens on the host's primary LAN
+      # address only (honcho publish pattern), so the API is unreachable from
+      # any other interface without a UFW allow anyway.
+      - "{{ ansible_default_ipv4.address }}:{{ llm_shim_port }}:{{ llm_shim_container_port }}"
+    volumes:
+      - {{ llm_shim_folder }}/shim.py:/app/shim.py:ro
+    healthcheck:
+      # python:3.12-slim has no curl; urllib against the open (unauthenticated)
+      # /health endpoint, mirroring the honcho api healthcheck style.
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:{{ llm_shim_container_port }}/health', timeout=2).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - llm_shim_net
+    logging: *llm-shim-logging
+
+networks:
+  llm_shim_net:
+    driver: bridge

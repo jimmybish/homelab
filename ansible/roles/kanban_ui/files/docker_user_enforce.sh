@@ -175,24 +175,18 @@ resolve_ip() {
 
 # Pre-lock mode must not depend on Docker at all: the container may not
 # exist yet (first deploy), and waiting for it would delay the lockdown
-# that is supposed to PRECEDE publishing. The boot-race wait is for the
-# converge/check paths only, where an absent container right after a
-# daemon restart is transient.
+# that is supposed to PRECEDE publishing. No boot-race wait is performed
+# on any path (PR#40 finding 4908217096, mirrored from roles/llm_shim):
+# the old 10x3s poll only enriched log text, while at boot it delayed
+# source-restricting rule installation while Docker was already running --
+# a real unrestricted-source window for a log-only gain. Resolve exactly
+# once; the empty-$ip handling below is unchanged.
 PRELOCK_MODE=0
 if [ "${1:-}" = "--pre-lock" ]; then
   PRELOCK_MODE=1
 fi
 
 ip=$(resolve_ip)
-if [ -z "$ip" ] && [ "$PRELOCK_MODE" = 0 ]; then
-  # Boot-race tolerance (systemd path): the container (restart policy
-  # unless-stopped) comes up alongside the daemon; give it up to 30s.
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    sleep 3
-    ip=$(resolve_ip)
-    [ -n "$ip" ] && break
-  done
-fi
 if [ -z "$ip" ] && [ "$PRELOCK_MODE" = 0 ]; then
   if [ "${1:-}" = "--check" ]; then
     echo "container $KANBAN_UI_CONTAINER not running; nothing enforced" >&2
@@ -251,6 +245,33 @@ guard_spec() {
 # exact-copy comparisons and deletions trivially exact.
 prelock_spec() {
   echo "-p tcp -m tcp --dport ${KANBAN_UI_PORT} -m conntrack --ctorigdst ${KANBAN_UI_HOST_IP} --ctorigdstport ${KANBAN_UI_PORT} -m comment --comment ${PRELOCK_COMMENT} -j DROP"
+}
+
+# Peer-service rule shapes (PR#40 finding 4906770968, shared with
+# roles/llm_shim/files/docker_user_enforce.sh). KANBAN_UI_PEER_PREFIX (llm-shim),
+# KANBAN_UI_PEER_CHAIN (DOCKER-USER-LLMSHIM), KANBAN_UI_PEER_HOST_IP and
+# KANBAN_UI_PEER_PORTS (space-separated) are wired by the role tasks and the
+# systemd unit. When ALL are set, exact normalised copies of the peer's
+# jump/guard/prelock rules are treated as inert for this service's tuple:
+# they match ONLY traffic DNAT'd to the peer's published host:port, never
+# this one's, so their position ahead of the kanban-ui jump is irrelevant.
+# Token-for-token matching preserves the round-15/17 masquerade defence: a
+# foreign rule merely NAMED like the peer is NOT skipped and still counts as
+# drift. Unset/partial peer contract -> strict own-jump-first rule unchanged.
+peer_keys() {
+  local prefix="$1" chain="$2" hostip="$3" p
+  # shellcheck disable=SC2086  # peer port list is deliberately word-split
+  # norm_rule's tr strips the FINAL newline too, so each key must be
+  # re-terminated here: without the printf wrapper all shapes of one call
+  # concatenate into a single unterminated line, the caller's read loop
+  # stores one giant blob, and no live rule ever matches a peer shape
+  # (the peer tolerance silently never engages -- caught in t_671cb3c1
+  # live testing with the shim's jump ahead of the kanban-ui jump).
+  for p in ${KANBAN_UI_PEER_PORTS}; do
+    printf '%s\n' "$(norm_rule "-p tcp -m tcp --dport ${p} -m conntrack --ctdir ORIGINAL --ctorigdst ${hostip} --ctorigdstport ${p} -m comment --comment ${prefix}-jump -j ${chain}")"
+    printf '%s\n' "$(norm_rule "-p tcp -m tcp --dport ${p} -m conntrack --ctdir ORIGINAL --ctorigdst ${hostip} --ctorigdstport ${p} -m comment --comment ${prefix}-guard -j DROP")"
+    printf '%s\n' "$(norm_rule "-p tcp -m tcp --dport ${p} -m conntrack --ctorigdst ${hostip} --ctorigdstport ${p} -m comment --comment ${prefix}-prelock -j DROP")"
+  done
 }
 
 # Canonical order-insensitive key for one rule spec: rule ORDER within the
@@ -329,13 +350,23 @@ norm_rule() {
 # -P/-N header lines from -S are skipped. Output is small (single-service
 # chains), so the read loops never risk a blocked process substitution.
 managed_state_live() {
-  local norm_guard norm_prelock norm_jump norm_rules=() key line i seen_jump r
+  local norm_guard norm_prelock norm_jump norm_rules=() peer_norm=() key line i seen_jump r
   norm_guard=$(norm_rule "$(guard_spec)")
   norm_prelock=$(norm_rule "$(prelock_spec)")
   norm_jump=$(norm_rule "$(jump_spec) -j ${CHAIN}")
   for r in "${RULES[@]}"; do
     norm_rules+=("$(norm_rule "${r#"${CHAIN}" }")")
   done
+  # Peer shapes only when the FULL contract is wired (role tasks and the
+  # systemd unit always provide all four; a partial contract is treated as
+  # no contract so a half-configured host can never silently widen the
+  # drift tolerance).
+  if [ -n "${KANBAN_UI_PEER_PREFIX:-}" ] && [ -n "${KANBAN_UI_PEER_CHAIN:-}" ] \
+     && [ -n "${KANBAN_UI_PEER_HOST_IP:-}" ] && [ -n "${KANBAN_UI_PEER_PORTS:-}" ]; then
+    while IFS= read -r line; do
+      peer_norm+=("$line")
+    done < <(peer_keys "${KANBAN_UI_PEER_PREFIX}" "${KANBAN_UI_PEER_CHAIN}" "${KANBAN_UI_PEER_HOST_IP}")
+  fi
   seen_jump=0
   while IFS= read -r line; do
     case "$line" in
@@ -344,8 +375,15 @@ managed_state_live() {
     key=$(norm_rule "${line#-A DOCKER-USER }")
     [ "$key" = "$norm_guard" ] && continue
     [ "$key" = "$norm_prelock" ] && continue
-    # First non-guard rule must BE the managed jump (position check).
-    # Anything ahead of the jump -- however harmless it looks -- is drift:
+    if [ "${#peer_norm[@]}" -gt 0 ]; then
+      for r in "${peer_norm[@]}"; do
+        [ "$key" = "$r" ] && continue 2
+      done
+    fi
+    # First rule that constrains THIS tuple must BE the managed jump
+    # (position check). Own transient copies and exact peer-service rules
+    # (disjoint tuples, inert for these packets) are skipped above;
+    # anything ahead of the jump -- however it looks -- is drift:
     # netfilter evaluates in order, and only the jump's chain guarantees
     # the terminal DROP for the published tuple.
     [ "$key" = "$norm_jump" ] || return 1
@@ -418,26 +456,54 @@ if [ "$PRELOCK_MODE" = 1 ]; then
   fi
   norm_want=$(norm_rule "$(prelock_spec)")
   # Idempotency is POSITIONAL (PR#13 round-17 review finding 1): an exact
-  # copy that is no longer the FIRST effective rule is not protection.
+  # copy that is no longer the FIRST EFFECTIVE rule is not protection.
   # Netfilter evaluates DOCKER-USER in order, so a RETURN/ACCEPT or foreign
   # jump inserted ahead of a surviving copy lets Compose publish behind the
   # bypass while a mere-existence scan reported "already installed" (the
-  # High-severity exposure re-opened). Only an exact copy AT the head is a
-  # no-op; any other head rule (or none) re-arms a fresh position-1 DROP.
-  # Duplicate copies from repeated re-arms are harmless (all are DROPs on
-  # the equal matcher) and are comment-swept by every converge success path
-  # and by --teardown, so none can orphan.
-  first_rule=""
+  # High-severity exposure re-opened). Only an exact copy at the head of the
+  # rules that can affect THIS tuple is a no-op; any other effective head
+  # rule (or none) re-arms a fresh position-1 DROP. Duplicate copies from
+  # repeated re-arms are harmless (all are DROPs on the equal matcher) and
+  # are comment-swept by every converge success path and by --teardown, so
+  # none can orphan.
+  # PR#40 finding 4906770968: rules that are provably inert for this
+  # service's tuple are transparent to the scan, exactly as in
+  # managed_state_live -- the peer service's EXACT jump/guard/prelock
+  # shapes (disjoint host:port tuple, token-for-token match, full peer
+  # contract wired) can never match our packets wherever they sit. Own
+  # guard/prelock copies are deliberately NOT transparent: a surviving
+  # fail-closed guard at the head must re-arm like any foreign rule.
+  first_eff=""
+  found_eff=0
+  peer_norm=()
+  if [ -n "${KANBAN_UI_PEER_PREFIX:-}" ] && [ -n "${KANBAN_UI_PEER_CHAIN:-}" ] \
+     && [ -n "${KANBAN_UI_PEER_HOST_IP:-}" ] && [ -n "${KANBAN_UI_PEER_PORTS:-}" ]; then
+    while IFS= read -r line; do
+      peer_norm+=("$line")
+    done < <(peer_keys "${KANBAN_UI_PEER_PREFIX}" "${KANBAN_UI_PEER_CHAIN}" "${KANBAN_UI_PEER_HOST_IP}")
+  fi
   while IFS= read -r line; do
     case "$line" in
       (-P\ *|-N\ *) continue ;;
     esac
-    first_rule="${line#-A DOCKER-USER }"
+    key=$(norm_rule "${line#-A DOCKER-USER }")
+    if [ "${#peer_norm[@]}" -gt 0 ]; then
+      for r in "${peer_norm[@]}"; do
+        [ "$key" = "$r" ] && continue 2
+      done
+    fi
+    # First rule that can affect this tuple decides it: our own lockdown
+    # copy at that position (with only inert-for-us rules ahead of it)
+    # already protects the tuple; anything else ahead of a copy is bypass
+    # risk (r17) and re-arms.
+    found_eff=1
+    [ "$key" = "$norm_want" ] || first_eff="$key"
     break
   done < <(ipt -S DOCKER-USER 2>/dev/null)
-  if [ -n "$first_rule" ] && [ "$(norm_rule "$first_rule")" = "$norm_want" ]; then
+  if [ "$found_eff" = 1 ] && [ -z "$first_eff" ]; then
     # Retry-safe: a previous failed play already armed the lockdown at the
-    # head and nothing is evaluated ahead of it.
+    # head (modulo rules that cannot match this tuple) and nothing
+    # effective is evaluated ahead of it.
     echo "pre-publish lockdown already installed for ${KANBAN_UI_HOST_IP}:${KANBAN_UI_PORT}"
     exit 0
   fi

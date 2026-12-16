@@ -30,15 +30,9 @@ scrape_configs:
         labels:
           instance: {{ host }}.{{ internal_domain }}
 {% endfor %}
-  - job_name: 'vllm'
-    metrics_path: /metrics
-    static_configs:
-      - targets:
-        - sparky.{{ internal_domain }}:8000
-        labels:
-          instance: sparky.{{ internal_domain }}:8000
-  # TensorFold engine on sparky (tensorfold:* series). Both inference engine
-  # jobs are kept so the DGX Spark dashboard renders whichever one is serving.
+  # TensorFold inference engine on sparky (successor to the old vLLM
+  # endpoint on :8000, which is decommissioned). Serves /metrics with
+  # tensorfold:* series.
   - job_name: 'tensorfold'
     metrics_path: /metrics
     static_configs:
