@@ -115,6 +115,18 @@ Add your new playbook to `master_playbook.yaml`:
 
 ## Testing Checklist
 
+### Local-only metric poller regression checks
+
+For `tronbyt_vllm_thinking`, run the role's unittest suite with
+`PROMTOOL=/path/to/promtool` and use `--syntax-check -i inventory.yaml` rather
+than deploying when only local changes are authorized. Tests render the actual
+Compose template with dummy secrets and evaluate the poller's actual PromQL.
+Test each engine alone, overlap with identical labels, and missing series:
+`rate()` drops metric names, so a regex selector spanning engines can produce
+duplicate labelsets. Aggregate each engine's rate separately before combining.
+TensorFold generation counters update on request completion; running/waiting
+gauges, not those counters, determine realtime thinking activity.
+
 - [ ] **Research completed** — Official documentation reviewed, default ports identified
 - [ ] **Source URLs documented** — Added to vars/main.yaml for future reference
 - [ ] **Playbook created** — deploy_<service>.yaml created in ansible/ directory

@@ -37,3 +37,12 @@ scrape_configs:
         - sparky.{{ internal_domain }}:8000
         labels:
           instance: sparky.{{ internal_domain }}:8000
+  # TensorFold engine on sparky (tensorfold:* series). Both inference engine
+  # jobs are kept so the DGX Spark dashboard renders whichever one is serving.
+  - job_name: 'tensorfold'
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+        - sparky.{{ internal_domain }}:8888
+        labels:
+          instance: sparky.{{ internal_domain }}:8888
