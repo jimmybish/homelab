@@ -1,5 +1,5 @@
 ---
-# Research Notes - Tronbyt "vLLM is thinking" poller
+# Research Notes - Tronbyt vLLM/TensorFold thinking poller
 # Official Source: https://github.com/tronbyt/server  (v0 device API)
 # Docs:              https://tronbyt.com/configuration/
 # GIF guidance:      https://tidbyt.dev/docs/reference/gifs
@@ -10,7 +10,7 @@
 #                    left 32x32, tok/s readout centred in the right 32x32 (black
 #                    bg, emoji-yellow #FBC84C sampled from the source). No
 #                    pre-rendered display asset is deployed or versioned.
-# Last Updated: 2026-09-08
+# Last Updated: 2026-12-14
 #
 # How it works:
 #   Displays ingest animated WebP served by the Tronbyt server, not GIFs. The
@@ -23,13 +23,15 @@
 #   Both fields move in one PATCH; an enabled-but-unpinned app would wait its
 #   turn in the rotation instead of appearing immediately.
 #
-# Metric predicate (aggregate across all model_name series):
-#   sum(vllm:num_requests_running) > 0
+# Metric predicate (aggregate across both engines and all model series):
+#   sum({__name__=~"(vllm|tensorfold):num_requests_(running|waiting)"}) > 0
 #     OR abs(sum(rate(vllm:generation_tokens_total[1m]))) > 0
-#   num_requests_running gives a fast off-edge and covers prefill gaps where
-#   the 1m rate has not accumulated. abs() guards a counter reset on vLLM
-#   restart. The 10s minimum thinking duration is enforced in the poller, not
-#   in PromQL, so the rule stays testable and the query stays trivial.
+#   Running/waiting gauges cover active and queued work for either engine.
+#   Preserve the vLLM 1m rate fallback and abs() counter-reset guard.
+#   TensorFold's generation counter updates only on completed requests: use
+#   it for the 30s tok/s readout, NEVER the realtime thinking predicate.
+#   The 10s minimum is still enforced in the poller; first negative clears.
+#   PROMQL / PROMQL_VALUE environment overrides still replace the defaults.
 
 # Naming: every variable owned by this role carries the full
 # tronbyt_vllm_thinking_ prefix (ansible-lint var-naming[no-role-prefix]).
