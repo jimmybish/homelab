@@ -17,7 +17,7 @@ mcp_opnsense_port: 8854
 # OPNsense router API connection
 mcp_opnsense_api_base_url: "https://192.168.0.1"
 mcp_opnsense_verify_ssl: "false"
-mcp_opnsense_readonly_interfaces: "wan,__floating,__any"
+mcp_opnsense_writable_interfaces: "lan,opt1,opt2,opt3,opt4"
 
 # Volume paths — stateless service, just needs compose + build context
 mcp_opnsense_folder: "{{ docker_storage_folder }}/mcp-opnsense"

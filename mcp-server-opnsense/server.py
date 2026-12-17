@@ -31,16 +31,32 @@ OPNSENSE_VERIFY_SSL = os.environ.get("OPNSENSE_VERIFY_SSL", "false").lower() in 
 OPNSENSE_MCP_HOST = os.environ.get("OPNSENSE_MCP_HOST", "127.0.0.1")
 OPNSENSE_MCP_PORT = int(os.environ.get("OPNSENSE_MCP_PORT", "8854"))
 
-_DEFAULT_READONLY_INTERFACES = {"wan", "__floating", "__any", "floating", "any"}
+_DEFAULT_WRITABLE_INTERFACES = {"lan", "opt1", "opt2", "opt3", "opt4"}
+_NEVER_WRITABLE_INTERFACES = {"wan", "__floating", "__any", "floating", "any"}
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 
 mcp = FastMCP("OPNsense", host=OPNSENSE_MCP_HOST, port=OPNSENSE_MCP_PORT)
 
 
-def _readonly_interfaces() -> set[str]:
-    extra = os.environ.get("OPNSENSE_READONLY_INTERFACES", "")
-    parsed = {item.strip().lower() for item in extra.split(",") if item.strip()}
-    return _DEFAULT_READONLY_INTERFACES | parsed
+def _writable_interfaces() -> set[str]:
+    configured = os.environ.get("OPNSENSE_WRITABLE_INTERFACES", "").strip()
+    if configured:
+        allowed = {item.strip().lower() for item in configured.split(",") if item.strip()}
+    else:
+        allowed = set(_DEFAULT_WRITABLE_INTERFACES)
+    return allowed - _NEVER_WRITABLE_INTERFACES
+
+
+def _search_body(
+    current: int = 1,
+    row_count: int = 200,
+    search_phrase: Optional[str] = None,
+) -> dict[str, Any]:
+    """Build OPNsense searchRecordsetBase POST JSON payload."""
+    body: dict[str, Any] = {"current": current, "rowCount": row_count}
+    if search_phrase:
+        body["searchPhrase"] = search_phrase
+    return body
 
 
 def _validate_path_segment(value: str, name: str) -> str:
@@ -133,12 +149,13 @@ def _assert_rule_writable(rule: dict[str, Any], context: str = "rule") -> None:
             f"Blocked {context}: floating/unscoped rules (empty interface) can apply to WAN and are read-only."
         )
 
-    readonly = _readonly_interfaces()
-    blocked = sorted(iface for iface in interfaces if iface in readonly)
-    if blocked:
+    writable = _writable_interfaces()
+    disallowed = sorted(iface for iface in interfaces if iface not in writable)
+    if disallowed:
         raise PermissionError(
-            f"Blocked {context}: interface(s) {', '.join(blocked)} are read-only. "
-            "Firewall writes are restricted to internal/inter-VLAN interfaces (e.g., lan, opt3, opt4)."
+            f"Blocked {context}: interface(s) {', '.join(disallowed)} are not in the approved writable "
+            f"internal interface allowlist ({', '.join(sorted(writable))}). "
+            "WAN, floating, interface groups, and unknown interface IDs are read-only."
         )
 
 
@@ -333,9 +350,9 @@ async def search_dnsmasq_leases(
 ) -> str:
     """List active Dnsmasq DHCP leases (address, hostname, hwaddr, if_descr, is_reserved, expire). Set row_count=-1 for all leases."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/dnsmasq/leases/search",
-            {"current": current, "rowCount": row_count, "searchPhrase": search_phrase},
+            _search_body(current, row_count, search_phrase),
         )
     )
 
@@ -348,9 +365,9 @@ async def search_dnsmasq_hosts(
 ) -> str:
     """Search Dnsmasq static hosts / DHCP reservations (uuid, host, domain, ip, hwaddr, cnames, lease_time, descr). Rows with hwaddr+ip act as DHCP reservations."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/dnsmasq/settings/search_host",
-            {"current": current, "rowCount": row_count, "searchPhrase": search_phrase},
+            _search_body(current, row_count, search_phrase),
         )
     )
 
@@ -415,9 +432,9 @@ async def search_dnsmasq_ranges(
 ) -> str:
     """List Dnsmasq DHCP address ranges per interface/VLAN (interface, start_addr, end_addr, lease_time, mode)."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/dnsmasq/settings/search_range",
-            {"current": current, "rowCount": row_count, "searchPhrase": search_phrase},
+            _search_body(current, row_count, search_phrase),
         )
     )
 
@@ -430,9 +447,9 @@ async def search_dnsmasq_domains(
 ) -> str:
     """List Dnsmasq DNS domain overrides (forwarders for specific domains)."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/dnsmasq/settings/search_domain",
-            {"current": current, "rowCount": row_count, "searchPhrase": search_phrase},
+            _search_body(current, row_count, search_phrase),
         )
     )
 
@@ -485,9 +502,9 @@ async def delete_dnsmasq_domain(uuid: str) -> str:
 async def search_dnsmasq_options(current: int = 1, row_count: int = 100) -> str:
     """List Dnsmasq custom DHCP options configured per interface/tag."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/dnsmasq/settings/search_option",
-            {"current": current, "rowCount": row_count},
+            _search_body(current, row_count),
         )
     )
 
@@ -496,9 +513,9 @@ async def search_dnsmasq_options(current: int = 1, row_count: int = 100) -> str:
 async def search_dnsmasq_tags(current: int = 1, row_count: int = 100) -> str:
     """List Dnsmasq DHCP tags."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/dnsmasq/settings/search_tag",
-            {"current": current, "rowCount": row_count},
+            _search_body(current, row_count),
         )
     )
 
@@ -528,9 +545,9 @@ async def search_unbound_host_overrides(
 ) -> str:
     """Search Unbound DNS host overrides (uuid, hostname, domain, rr, server, enabled, description, aliases)."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/unbound/settings/search_host_override",
-            {"current": current, "rowCount": row_count, "searchPhrase": search_phrase},
+            _search_body(current, row_count, search_phrase),
         )
     )
 
@@ -604,9 +621,9 @@ async def search_unbound_host_aliases(
 ) -> str:
     """Search Unbound DNS host aliases (CNAME-style aliases linked to host overrides)."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/unbound/settings/search_host_alias",
-            {"current": current, "rowCount": row_count, "searchPhrase": search_phrase},
+            _search_body(current, row_count, search_phrase),
         )
     )
 
@@ -683,14 +700,10 @@ async def search_firewall_rules(
 ) -> str:
     """List firewall filter rules across all interfaces (including WAN and floating) with flat fields: uuid, interface, action, direction, ipprotocol, protocol, source_net, destination_net, destination_port, description, enabled."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/firewall/filter/search_rule",
-            {
-                "current": current,
-                "rowCount": row_count,
-                "searchPhrase": search_phrase,
-                "interface": interface,
-            },
+            _search_body(current, row_count, search_phrase),
+            params={"interface": interface} if interface is not None else None,
         )
     )
 
@@ -716,9 +729,9 @@ async def get_firewall_rule_stats() -> str:
 async def search_firewall_categories(current: int = 1, row_count: int = 100) -> str:
     """List firewall rule categories (read-only)."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/firewall/category/search_item",
-            {"current": current, "rowCount": row_count},
+            _search_body(current, row_count),
         )
     )
 
@@ -727,9 +740,9 @@ async def search_firewall_categories(current: int = 1, row_count: int = 100) -> 
 async def search_firewall_groups(current: int = 1, row_count: int = 100) -> str:
     """List firewall interface groups (read-only)."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/firewall/group/search_item",
-            {"current": current, "rowCount": row_count},
+            _search_body(current, row_count),
         )
     )
 
@@ -805,9 +818,9 @@ async def search_dnat_rules(
 ) -> str:
     """List Destination NAT (port forward) rules (read-only). Rows include dotted fields like destination.network, destination.port, target, local-port, natreflection, pass, disabled, descr."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/firewall/d_nat/search_rule",
-            {"current": current, "rowCount": row_count, "searchPhrase": search_phrase},
+            _search_body(current, row_count, search_phrase),
         )
     )
 
@@ -827,9 +840,9 @@ async def search_source_nat_rules(
 ) -> str:
     """List Outbound / Source NAT rules including automatic masquerade rules (read-only)."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/firewall/source_nat/search_rule",
-            {"current": current, "rowCount": row_count, "searchPhrase": search_phrase},
+            _search_body(current, row_count, search_phrase),
         )
     )
 
@@ -842,9 +855,9 @@ async def search_one_to_one_rules(
 ) -> str:
     """List 1:1 NAT rules (read-only)."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/firewall/one_to_one/search_rule",
-            {"current": current, "rowCount": row_count, "searchPhrase": search_phrase},
+            _search_body(current, row_count, search_phrase),
         )
     )
 
@@ -857,9 +870,9 @@ async def search_firewall_aliases(
 ) -> str:
     """Search configured firewall aliases (read-only)."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/firewall/alias/search_item",
-            {"current": current, "rowCount": row_count, "searchPhrase": search_phrase},
+            _search_body(current, row_count, search_phrase),
         )
     )
 
@@ -1049,12 +1062,16 @@ async def run_traceroute(
 
 
 @mcp.tool()
-async def search_ping_jobs(current: int = 1, row_count: int = 50) -> str:
+async def search_ping_jobs(
+    current: int = 1,
+    row_count: int = 50,
+    search_phrase: Optional[str] = None,
+) -> str:
     """List OPNsense diagnostic ping jobs and their results (id, hostname, status, loss, rtt)."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/diagnostics/ping/search_jobs",
-            {"current": current, "rowCount": row_count},
+            _search_body(current, row_count, search_phrase),
         )
     )
 
@@ -1103,12 +1120,16 @@ async def remove_ping_job(job_id: str) -> str:
 
 
 @mcp.tool()
-async def search_packet_capture_jobs(current: int = 1, row_count: int = 50) -> str:
+async def search_packet_capture_jobs(
+    current: int = 1,
+    row_count: int = 50,
+    search_phrase: Optional[str] = None,
+) -> str:
     """List OPNsense packet capture diagnostic jobs."""
     return _dump(
-        await _get_client().get(
+        await _get_client().post(
             "/api/diagnostics/packet_capture/search_jobs",
-            {"current": current, "rowCount": row_count},
+            _search_body(current, row_count, search_phrase),
         )
     )
 

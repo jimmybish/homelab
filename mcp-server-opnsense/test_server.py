@@ -82,6 +82,13 @@ class OPNsenseClientAndGuardrailTests(unittest.IsolatedAsyncioTestCase):
                         "interfacenot": "0",
                     }
                 }
+            if url.path == "/api/firewall/filter/get_rule/group-uuid-1":
+                return 200, {
+                    "rule": {
+                        "interface": {"wan_group": {"selected": 1}, "lan": {"selected": 0}},
+                        "interfacenot": "0",
+                    }
+                }
             if url.path == "/api/firewall/filter/get_rule/auto-rule-id":
                 return 200, []
             if method == "POST" and url.path.startswith("/api/firewall/filter/"):
@@ -92,22 +99,28 @@ class OPNsenseClientAndGuardrailTests(unittest.IsolatedAsyncioTestCase):
         orig_client = server._client
         server._client = client
         try:
-            # Creating WAN, multi-interface with WAN, floating/empty, or interfacenot rules must fail BEFORE POST
+            # Creating WAN, interface groups, unknown IDs, floating/empty, or interfacenot rules must fail BEFORE POST
             for blocked_rule in (
                 {"interface": "wan", "action": "pass"},
                 {"interface": "lan,wan", "action": "pass"},
+                {"interface": "wan_group", "action": "pass"},
+                {"interface": "lan,all_ifaces", "action": "pass"},
+                {"interface": "opt99", "action": "pass"},
                 {"interface": "", "action": "pass"},
                 {"action": "pass"},
                 {"interface": "__floating", "action": "pass"},
                 {"interface": "lan", "interfacenot": "1", "action": "pass"},
                 {"interface": {"wan": {"selected": 1}}, "action": "pass"},
+                {"interface": {"wan_group": {"selected": 1}}, "action": "pass"},
             ):
                 with self.assertRaises(PermissionError):
                     await server.add_firewall_rule(blocked_rule)
 
-            # Mutating/deleting/toggling/moving an existing WAN, floating, or automatic rule must fail
+            # Mutating/deleting/toggling/moving an existing WAN, group, floating, or automatic rule must fail
             with self.assertRaises(PermissionError):
                 await server.delete_firewall_rule("wan-uuid-1")
+            with self.assertRaises(PermissionError):
+                await server.delete_firewall_rule("group-uuid-1")
             with self.assertRaises(PermissionError):
                 await server.toggle_firewall_rule("wan-uuid-1", 0)
             with self.assertRaises(PermissionError):
@@ -116,9 +129,11 @@ class OPNsenseClientAndGuardrailTests(unittest.IsolatedAsyncioTestCase):
                 await server.delete_firewall_rule("auto-rule-id")
             with self.assertRaises(PermissionError):
                 await server.move_firewall_rule_before("lan-uuid-1", "wan-uuid-1")
-            # Changing an existing LAN rule into a WAN rule must fail
+            # Changing an existing LAN rule into a WAN or group rule must fail
             with self.assertRaises(PermissionError):
                 await server.update_firewall_rule("lan-uuid-1", {"interface": "wan", "action": "pass"})
+            with self.assertRaises(PermissionError):
+                await server.update_firewall_rule("lan-uuid-1", {"interface": "wan_group", "action": "pass"})
 
             # Zero POST calls should have been issued for any of the blocked operations above
             self.assertEqual([c for c in transport.calls if c[0] == "POST"], [])
@@ -169,6 +184,36 @@ class OPNsenseClientAndGuardrailTests(unittest.IsolatedAsyncioTestCase):
             server._client = orig_client
 
         self.assertEqual(len(transport.calls), 0)
+
+    async def test_search_endpoints_use_post_json_and_preserve_interface_query_param(self) -> None:
+        def handler(method, url, headers, body):
+            self.assertEqual(method, "POST")
+            return 200, {"rows": [], "total": 0, "current": body["current"], "rowCount": body["rowCount"]}
+
+        client, transport = self._make_client(handler)
+        orig_client = server._client
+        server._client = client
+        try:
+            await server.search_firewall_rules(current=2, row_count=10, search_phrase="dns", interface="lan")
+            await server.search_firewall_rules(current=1, row_count=5)
+            await server.search_dnsmasq_leases(current=1, row_count=20, search_phrase="192.168")
+            await server.search_source_nat_rules(current=1, row_count=15, search_phrase="wan")
+            await server.search_ping_jobs(current=1, row_count=5, search_phrase="1.1.1.1")
+            await server.search_packet_capture_jobs(current=1, row_count=5, search_phrase="igc1")
+        finally:
+            server._client = orig_client
+
+        # 1st call: interface query param present + JSON body with pagination/searchPhrase
+        self.assertEqual(transport.calls[0][1], "https://opnsense.test/api/firewall/filter/search_rule?interface=lan")
+        self.assertEqual(transport.calls[0][3], {"current": 2, "rowCount": 10, "searchPhrase": "dns"})
+        # 2nd call: interface omitted when None
+        self.assertEqual(transport.calls[1][1], "https://opnsense.test/api/firewall/filter/search_rule")
+        self.assertEqual(transport.calls[1][3], {"current": 1, "rowCount": 5})
+        # Remaining search tools use POST JSON bodies
+        self.assertEqual(transport.calls[2][3], {"current": 1, "rowCount": 20, "searchPhrase": "192.168"})
+        self.assertEqual(transport.calls[3][3], {"current": 1, "rowCount": 15, "searchPhrase": "wan"})
+        self.assertEqual(transport.calls[4][3], {"current": 1, "rowCount": 5, "searchPhrase": "1.1.1.1"})
+        self.assertEqual(transport.calls[5][3], {"current": 1, "rowCount": 5, "searchPhrase": "igc1"})
 
 
 class BearerAuthMiddlewareTests(unittest.IsolatedAsyncioTestCase):
