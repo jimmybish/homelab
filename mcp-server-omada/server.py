@@ -7,13 +7,16 @@ devices, switches, Wi-Fi access points, VLANs/LAN profiles, WLANs/SSIDs, and con
 """
 
 import asyncio
+import hmac
 import json
 import os
+import posixpath
 import re
 import time
 from typing import Any, Optional
 
 import httpx
+import uvicorn
 from mcp.server.fastmcp import FastMCP
 
 OMADA_BASE_URL = os.environ.get("OMADA_BASE_URL", "https://localhost:8043").rstrip("/")
@@ -24,6 +27,9 @@ OMADA_MCP_PORT = int(os.environ.get("OMADA_MCP_PORT", "8853"))
 # Omada application-level error codes that indicate token expiration/invalidity or Agile Series path mismatch.
 TOKEN_ERROR_CODES = {-44112, -44113}
 AGILE_SERIES_ERROR_CODE = -39742
+
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_VALID_MAC_CHARS_RE = re.compile(r"^[0-9a-fA-F:.-]+$")
 
 mcp = FastMCP("Omada", host="0.0.0.0", port=OMADA_MCP_PORT)
 
@@ -37,16 +43,114 @@ class OmadaAPIError(RuntimeError):
         super().__init__(f"Omada API error {error_code}: {message}")
 
 
+def _validate_path_segment(value: str, name: str) -> str:
+    """Validate a single URL path segment against traversal, encoding, and delimiter injection."""
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"Invalid {name}: must be a non-empty string")
+    if value in (".", "..") or ".." in value or not _SAFE_SEGMENT_RE.fullmatch(value):
+        raise ValueError(
+            f"Invalid {name}: contains disallowed characters or traversal sequence"
+        )
+    return value
+
+
+def _validate_vlan(vlan: int) -> int:
+    """Validate an IEEE 802.1Q VLAN ID."""
+    if isinstance(vlan, bool) or not isinstance(vlan, int) or not (1 <= vlan <= 4094):
+        raise ValueError("Invalid vlan: must be an integer between 1 and 4094")
+    return vlan
+
+
 def _normalize_mac(mac: str) -> str:
-    """Normalize MAC addresses to Omada's AA-BB-CC-DD-EE-FF format."""
-    cleaned = re.sub(r"[^0-9a-fA-F]", "", mac)
+    """Validate and normalize MAC addresses to Omada's AA-BB-CC-DD-EE-FF format."""
+    if not isinstance(mac, str):
+        raise ValueError("Invalid MAC address: must be a string")
+    stripped = mac.strip()
+    if not stripped or not _VALID_MAC_CHARS_RE.fullmatch(stripped):
+        raise ValueError(f"Invalid MAC address: {mac!r}")
+    cleaned = re.sub(r"[^0-9a-fA-F]", "", stripped)
     if len(cleaned) != 12:
-        return mac.strip().upper()
+        raise ValueError(f"Invalid MAC address: {mac!r}")
     return "-".join(cleaned[i : i + 2] for i in range(0, 12, 2)).upper()
+
+
+def _build_site_url(api_version: str, omadac_id: str, site_id: str, site_path: str) -> str:
+    """Construct a site-scoped Open API path and enforce that it cannot escape /sites/{siteId}."""
+    if api_version not in ("v1", "v2"):
+        raise ValueError(f"Unsupported API version: {api_version!r}")
+    safe_omadac = _validate_path_segment(omadac_id, "omadac_id")
+    safe_site = _validate_path_segment(site_id, "site_id")
+    base_prefix = f"/openapi/{api_version}/{safe_omadac}/sites/{safe_site}"
+
+    if site_path == "":
+        return base_prefix
+    if not site_path.startswith("/"):
+        raise ValueError(f"Invalid site_path: must be empty or start with '/'")
+    if any(ch in site_path for ch in ("?", "#", "\\", "%")) or any(
+        ord(ch) < 32 or ord(ch) == 127 for ch in site_path
+    ):
+        raise ValueError("Invalid site_path: contains disallowed URL delimiters or control characters")
+
+    segments = site_path.lstrip("/").split("/")
+    for seg in segments:
+        _validate_path_segment(seg, "site_path segment")
+
+    url = f"{base_prefix}/{'/'.join(segments)}"
+    normalized = posixpath.normpath(url)
+    if normalized != url or not (normalized == base_prefix or normalized.startswith(base_prefix + "/")):
+        raise ValueError("Invalid site_path: resolved path escapes configured site boundary")
+    return url
 
 
 def _dump(data: Any) -> str:
     return json.dumps(data, indent=2)
+
+
+class _BearerAuthMiddleware:
+    """Pure-ASGI Bearer token guard for the Streamable HTTP MCP endpoint."""
+
+    def __init__(self, app: Any, expected_token: str) -> None:
+        self._app = app
+        self._expected_token = expected_token
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+
+        auth_header = ""
+        for raw_name, raw_value in scope.get("headers") or ():
+            if raw_name.lower() == b"authorization":
+                auth_header = raw_value.decode("latin-1")
+                break
+
+        scheme, _, token = auth_header.partition(" ")
+        if scheme.lower() != "bearer" or not token or not hmac.compare_digest(token, self._expected_token):
+            body = json.dumps({"error": "Unauthorized"}).encode("utf-8")
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 401,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"www-authenticate", b"Bearer"),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        await self._app(scope, receive, send)
+
+
+def create_app(auth_token: Optional[str] = None) -> Any:
+    """Build the authenticated Streamable HTTP ASGI application (fails closed if token missing)."""
+    token = auth_token if auth_token is not None else os.environ.get("OMADA_MCP_AUTH_TOKEN", "")
+    token = token.strip()
+    if not token:
+        raise RuntimeError("OMADA_MCP_AUTH_TOKEN environment variable is required")
+    return _BearerAuthMiddleware(mcp.streamable_http_app(), token)
 
 
 class OmadaClient:
@@ -202,11 +306,13 @@ class OmadaClient:
         allow_error_codes: Optional[set[int]] = None,
     ) -> dict[str, Any]:
         """Execute an authenticated request strictly scoped to the configured site."""
+        # Validate site_path eagerly before opening any HTTP connection or minting tokens.
+        _build_site_url(api_version, "placeholder", "placeholder", site_path)
         clean_params = {k: v for k, v in (params or {}).items() if v is not None}
         async with self._http_client() as http:
             omadac_id = await self._ensure_omadac_id(http)
             site_id = await self._ensure_site_id(http)
-            url = f"/openapi/{api_version}/{omadac_id}/sites/{site_id}{site_path}"
+            url = _build_site_url(api_version, omadac_id, site_id, site_path)
 
             for attempt in range(2):
                 token = await self._get_token(http, force_refresh=(attempt == 1))
@@ -625,10 +731,11 @@ async def get_switch_ddm_info(switch_mac: str) -> str:
 async def set_switch_port_name(switch_mac: str, port: str, name: str) -> str:
     """Set the display name/label for a specific switch port (e.g., port='1')."""
     mac = _normalize_mac(switch_mac)
+    safe_port = _validate_path_segment(port, "port")
     return _dump(
         await _get_client().request(
             "PUT",
-            f"/switches/{mac}/ports/{port}/name",
+            f"/switches/{mac}/ports/{safe_port}/name",
             body={"name": name},
         )
     )
@@ -638,10 +745,11 @@ async def set_switch_port_name(switch_mac: str, port: str, name: str) -> str:
 async def set_switch_port_profile(switch_mac: str, port: str, profile_id: str) -> str:
     """Assign a LAN/VLAN port profile to a switch port. Call list_lan_profiles first to find profile_id."""
     mac = _normalize_mac(switch_mac)
+    safe_port = _validate_path_segment(port, "port")
     return _dump(
         await _get_client().request(
             "PUT",
-            f"/switches/{mac}/ports/{port}/profile",
+            f"/switches/{mac}/ports/{safe_port}/profile",
             body={"profileId": profile_id},
         )
     )
@@ -651,10 +759,11 @@ async def set_switch_port_profile(switch_mac: str, port: str, profile_id: str) -
 async def set_switch_port_poe_mode(switch_mac: str, port: str, poe_mode: int) -> str:
     """Set PoE mode for a switch port. poe_mode: 1 = on (802.3at/af), 0 = off."""
     mac = _normalize_mac(switch_mac)
+    safe_port = _validate_path_segment(port, "port")
     return _dump(
         await _get_client().request(
             "PUT",
-            f"/switches/{mac}/ports/{port}/poe-mode",
+            f"/switches/{mac}/ports/{safe_port}/poe-mode",
             body={"poeMode": poe_mode},
         )
     )
@@ -664,10 +773,11 @@ async def set_switch_port_poe_mode(switch_mac: str, port: str, poe_mode: int) ->
 async def set_switch_port_status(switch_mac: str, port: str, status: int) -> str:
     """Enable or disable a switch port. status: 1 = on (enabled), 0 = off (disabled)."""
     mac = _normalize_mac(switch_mac)
+    safe_port = _validate_path_segment(port, "port")
     return _dump(
         await _get_client().request(
             "PUT",
-            f"/switches/{mac}/ports/{port}/status",
+            f"/switches/{mac}/ports/{safe_port}/status",
             body={"status": status},
         )
     )
@@ -677,10 +787,11 @@ async def set_switch_port_status(switch_mac: str, port: str, status: int) -> str
 async def update_switch_port(switch_mac: str, port: str, config: dict[str, Any]) -> str:
     """Modify full switch port settings (PATCH /switches/{switchMac}/ports/{port}), including profileId, profileOverrideEnable, profileVlanOverrideEnable, nativeNetworkId, networkTagsSetting (0=Allow All, 1=Block All, 2=Custom), tagNetworkIds, untagNetworkIds, poe, disable, linkSpeed, duplex, spanningTreeEnable, portIsolationEnable, and LAG settings."""
     mac = _normalize_mac(switch_mac)
+    safe_port = _validate_path_segment(port, "port")
     return _dump(
         await _get_client().request(
             "PATCH",
-            f"/switches/{mac}/ports/{port}",
+            f"/switches/{mac}/ports/{safe_port}",
             body=config,
         )
     )
@@ -849,7 +960,8 @@ async def list_lan_networks(page: int = 1, page_size: int = 100) -> str:
 @mcp.tool()
 async def get_lan_network(network_id: str) -> str:
     """Get full configuration details for a single VLAN / LAN network by network_id."""
-    return _dump(await _get_client().request("GET", f"/lan-networks/{network_id}"))
+    safe_network_id = _validate_path_segment(network_id, "network_id")
+    return _dump(await _get_client().request("GET", f"/lan-networks/{safe_network_id}"))
 
 
 @mcp.tool()
@@ -878,10 +990,11 @@ async def create_vlans(
 @mcp.tool()
 async def update_lan_network(network_id: str, config: dict[str, Any]) -> str:
     """Modify an existing VLAN / LAN network (PATCH /v2/lan-networks/{networkId}). Call get_lan_network first; required keys include 'name', 'purpose' (0=VLAN, 1=interface), and 'igmpSnoopEnable'."""
+    safe_network_id = _validate_path_segment(network_id, "network_id")
     return _dump(
         await _get_client().request(
             "PATCH",
-            f"/lan-networks/{network_id}",
+            f"/lan-networks/{safe_network_id}",
             api_version="v2",
             body=config,
         )
@@ -891,7 +1004,8 @@ async def update_lan_network(network_id: str, config: dict[str, Any]) -> str:
 @mcp.tool()
 async def delete_lan_network(network_id: str) -> str:
     """Delete a VLAN / LAN network by network_id. Default LAN cannot be deleted."""
-    return _dump(await _get_client().request("DELETE", f"/lan-networks/{network_id}"))
+    safe_network_id = _validate_path_segment(network_id, "network_id")
+    return _dump(await _get_client().request("DELETE", f"/lan-networks/{safe_network_id}"))
 
 
 @mcp.tool()
@@ -902,10 +1016,12 @@ async def get_vlan_affected_ports(
     page_size: int = 100,
 ) -> str:
     """List all switch ports in the Home site that carry a specific VLAN (by network_id and numeric vlan ID)."""
+    safe_network_id = _validate_path_segment(network_id, "network_id")
+    safe_vlan = _validate_vlan(vlan)
     return _dump(
         await _get_client().request(
             "GET",
-            f"/networks/{network_id}/vlan/{vlan}/ports",
+            f"/networks/{safe_network_id}/vlan/{safe_vlan}/ports",
             params={"page": page, "pageSize": page_size},
         )
     )
@@ -933,10 +1049,11 @@ async def create_lan_profile(config: dict[str, Any]) -> str:
 @mcp.tool()
 async def update_lan_profile(profile_id: str, config: dict[str, Any]) -> str:
     """Modify an existing switch port LAN/VLAN profile (PATCH /v2/lan-profiles/{profileId}). Call list_lan_profiles first and preserve required fields."""
+    safe_profile_id = _validate_path_segment(profile_id, "profile_id")
     return _dump(
         await _get_client().request(
             "PATCH",
-            f"/lan-profiles/{profile_id}",
+            f"/lan-profiles/{safe_profile_id}",
             api_version="v2",
             body=config,
         )
@@ -946,7 +1063,8 @@ async def update_lan_profile(profile_id: str, config: dict[str, Any]) -> str:
 @mcp.tool()
 async def delete_lan_profile(profile_id: str) -> str:
     """Delete a switch port LAN/VLAN profile by profile_id."""
-    return _dump(await _get_client().request("DELETE", f"/lan-profiles/{profile_id}", api_version="v2"))
+    safe_profile_id = _validate_path_segment(profile_id, "profile_id")
+    return _dump(await _get_client().request("DELETE", f"/lan-profiles/{safe_profile_id}", api_version="v2"))
 
 
 # =============================================================================
@@ -963,10 +1081,11 @@ async def list_wlan_groups() -> str:
 @mcp.tool()
 async def list_ssids(wlan_id: str, page: int = 1, page_size: int = 100) -> str:
     """List all SSIDs inside a WLAN group (returns ssidId, name, bands, security, VLAN, guest status, broadcast)."""
+    safe_wlan_id = _validate_path_segment(wlan_id, "wlan_id")
     return _dump(
         await _get_client().request(
             "GET",
-            f"/wireless-network/wlans/{wlan_id}/ssids",
+            f"/wireless-network/wlans/{safe_wlan_id}/ssids",
             params={"page": page, "pageSize": page_size},
         )
     )
@@ -975,16 +1094,19 @@ async def list_ssids(wlan_id: str, page: int = 1, page_size: int = 100) -> str:
 @mcp.tool()
 async def get_ssid_detail(wlan_id: str, ssid_id: str) -> str:
     """Get full configuration details for a specific SSID (bands, VLAN binding, security/PSK settings, 802.11r, PMF, rate limits, schedule)."""
-    return _dump(await _get_client().request("GET", f"/wireless-network/wlans/{wlan_id}/ssids/{ssid_id}"))
+    safe_wlan_id = _validate_path_segment(wlan_id, "wlan_id")
+    safe_ssid_id = _validate_path_segment(ssid_id, "ssid_id")
+    return _dump(await _get_client().request("GET", f"/wireless-network/wlans/{safe_wlan_id}/ssids/{safe_ssid_id}"))
 
 
 @mcp.tool()
 async def create_ssid(wlan_id: str, config: dict[str, Any]) -> str:
     """Create a new SSID in a WLAN group (POST /wireless-network/wlans/{wlanId}/ssids). Call get_ssid_detail on an existing SSID to inspect required keys (name, deviceType, band bitmask, guestNetEnable, security, broadcast, vlanEnable, mloEnable, pmfMode, enable11r, hidePwd, pskSetting/vlanSetting)."""
+    safe_wlan_id = _validate_path_segment(wlan_id, "wlan_id")
     return _dump(
         await _get_client().request(
             "POST",
-            f"/wireless-network/wlans/{wlan_id}/ssids",
+            f"/wireless-network/wlans/{safe_wlan_id}/ssids",
             body=config,
         )
     )
@@ -993,10 +1115,12 @@ async def create_ssid(wlan_id: str, config: dict[str, Any]) -> str:
 @mcp.tool()
 async def update_ssid_basic_config(wlan_id: str, ssid_id: str, config: dict[str, Any]) -> str:
     """Update an SSID's basic configuration including name, bands, VLAN ID/setting, security, broadcast, PMF, and 802.11r. Call get_ssid_detail first and preserve required fields (name, band, guestNetEnable, security, broadcast, vlanEnable, mloEnable, pmfMode, enable11r)."""
+    safe_wlan_id = _validate_path_segment(wlan_id, "wlan_id")
+    safe_ssid_id = _validate_path_segment(ssid_id, "ssid_id")
     return _dump(
         await _get_client().request(
             "PATCH",
-            f"/wireless-network/wlans/{wlan_id}/ssids/{ssid_id}/update-basic-config",
+            f"/wireless-network/wlans/{safe_wlan_id}/ssids/{safe_ssid_id}/update-basic-config",
             body=config,
         )
     )
@@ -1005,7 +1129,9 @@ async def update_ssid_basic_config(wlan_id: str, ssid_id: str, config: dict[str,
 @mcp.tool()
 async def delete_ssid(wlan_id: str, ssid_id: str) -> str:
     """Delete an SSID from a WLAN group."""
-    return _dump(await _get_client().request("DELETE", f"/wireless-network/wlans/{wlan_id}/ssids/{ssid_id}"))
+    safe_wlan_id = _validate_path_segment(wlan_id, "wlan_id")
+    safe_ssid_id = _validate_path_segment(ssid_id, "ssid_id")
+    return _dump(await _get_client().request("DELETE", f"/wireless-network/wlans/{safe_wlan_id}/ssids/{safe_ssid_id}"))
 
 
 # =============================================================================
@@ -1078,4 +1204,4 @@ async def unblock_client(client_mac: str) -> str:
 
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http")
+    uvicorn.run(create_app(), host="0.0.0.0", port=OMADA_MCP_PORT)
