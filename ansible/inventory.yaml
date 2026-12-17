@@ -27,6 +27,11 @@ omada_sdn_host:
   hosts:
     omada-sdn:
 
+# MCP Omada
+mcp_omada_host:
+  hosts:
+    omada-sdn:
+
 # All Ububtu hosts
 ubuntu:
   vars:

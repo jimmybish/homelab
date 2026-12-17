@@ -1,0 +1,139 @@
+---
+# 0. Secret Validation
+- name: Require vaulted MCP Omada secrets
+  ansible.builtin.assert:
+    that:
+      - mcp_omada_client_id | default('') | trim | length > 0
+      - mcp_omada_client_secret | default('') | trim | length > 0
+      - mcp_omada_auth_token | default('') | trim | length > 0
+    fail_msg: >-
+      Missing vaulted secret(s) in group_vars/all/vars.yaml:
+      mcp_omada_client_id, mcp_omada_client_secret, mcp_omada_auth_token.
+    success_msg: "All mcp-omada secrets are present."
+  no_log: true
+
+# 1. Docker Prerequisites
+- name: Ensure docker-compose is installed
+  ansible.builtin.package:
+    name: docker-compose
+    state: present
+
+- name: Ensure Docker service is running
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+# 2. Directory Setup
+- name: Setup mcp-omada service directory
+  ansible.builtin.file:
+    path: "{{ mcp_omada_folder }}"
+    state: directory
+    mode: '0755'
+    owner: "{{ docker_user }}"
+    group: "{{ docker_user }}"
+
+- name: Setup mcp-omada build context directory
+  ansible.builtin.file:
+    path: "{{ mcp_omada_folder }}/build"
+    state: directory
+    mode: '0755'
+    owner: "{{ docker_user }}"
+    group: "{{ docker_user }}"
+
+# 3. Firewall (source-pinned to the authorized Hermes MCP client host only)
+- name: Gather network facts from hermes_host for UFW source pinning
+  ansible.builtin.setup:
+    gather_subset:
+      - network
+  delegate_to: "{{ groups['hermes_host'][0] }}"
+  delegate_facts: true
+  become: false
+  when: hostvars[groups['hermes_host'][0]]['ansible_default_ipv4'] is not defined
+
+- name: Resolve authorized MCP client source address
+  ansible.builtin.set_fact:
+    mcp_omada_client_ip: >-
+      {{ hostvars[groups['hermes_host'][0]]['ansible_default_ipv4']['address'] }}
+
+- name: Delete legacy Anywhere IPv4 UFW rule for mcp-omada port
+  community.general.ufw:
+    rule: allow
+    from_ip: 0.0.0.0/0
+    port: "{{ mcp_omada_port }}"
+    proto: tcp
+    delete: true
+  when:
+    - ansible_os_family == "Debian"
+    - not ansible_check_mode
+
+- name: Delete legacy Anywhere IPv6 UFW rule for mcp-omada port
+  community.general.ufw:
+    rule: allow
+    from_ip: "::/0"
+    port: "{{ mcp_omada_port }}"
+    proto: tcp
+    delete: true
+  when:
+    - ansible_os_family == "Debian"
+    - not ansible_check_mode
+
+- name: Allow mcp-omada port through UFW from hermes_host only
+  community.general.ufw:
+    rule: allow
+    from_ip: "{{ mcp_omada_client_ip }}"
+    port: "{{ mcp_omada_port }}"
+    proto: tcp
+    comment: "MCP Omada (hermes / Dexter only)"
+  when: ansible_os_family == "Debian"
+
+# 4. Sync build context and deploy
+- name: Copy MCP server source to build context
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ mcp_omada_folder }}/build/{{ item | basename }}"
+    mode: '0644'
+    owner: "{{ docker_user }}"
+    group: "{{ docker_user }}"
+  loop:
+    - "{{ playbook_dir }}/../mcp-server-omada/server.py"
+    - "{{ playbook_dir }}/../mcp-server-omada/requirements.txt"
+    - "{{ playbook_dir }}/../mcp-server-omada/Dockerfile"
+  notify:
+    - Start mcp_omada
+
+- name: Deploy mcp-omada docker-compose
+  ansible.builtin.template:
+    src: "templates/docker_compose.yaml.j2"
+    dest: "{{ mcp_omada_folder }}/docker-compose.yaml"
+    mode: '0640'
+    owner: "{{ docker_user }}"
+    group: "{{ docker_user }}"
+    force: true
+  no_log: true
+  diff: false
+  notify:
+    - Start mcp_omada
+
+- name: Build and run mcp-omada
+  become: false
+  community.docker.docker_compose_v2:
+    project_src: "{{ mcp_omada_folder }}"
+    state: present
+    build: always
+    remove_orphans: true
+
+# 5. Health Check
+- name: Wait for mcp-omada to start
+  ansible.builtin.pause:
+    seconds: 5
+
+- name: Check if mcp-omada port is open and listening
+  community.general.listen_ports_facts:
+
+- name: Assert mcp-omada port is listening
+  ansible.builtin.assert:
+    that:
+      - mcp_omada_port | int in (ansible_facts.tcp_listen | map(attribute='port') | list)
+    fail_msg: "mcp-omada port {{ mcp_omada_port }} is not open and listening!"
+    success_msg: "mcp-omada port {{ mcp_omada_port }} is open and listening."

@@ -51,6 +51,9 @@
 - name: Deploy Omada SDN Controller
   ansible.builtin.import_playbook: deploy_omada_sdn.yaml
 
+- name: Deploy MCP Omada
+  ansible.builtin.import_playbook: deploy_mcp_omada.yaml
+
 - name: Deploy Bambuddy
   ansible.builtin.import_playbook: deploy_bambuddy.yaml
 

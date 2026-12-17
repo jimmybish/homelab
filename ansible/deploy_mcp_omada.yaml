@@ -1,0 +1,6 @@
+---
+- name: Install MCP Omada
+  hosts: mcp_omada_host
+  become: true
+  roles:
+    - mcp_omada

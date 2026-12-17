@@ -1,0 +1,17 @@
+services:
+  mcp-omada:
+    build:
+      context: "{{ mcp_omada_folder }}/build"
+      dockerfile: Dockerfile
+    image: mcp-omada:{{ mcp_omada_version }}
+    container_name: mcp-omada
+    restart: unless-stopped
+    environment:
+      - OMADA_BASE_URL={{ mcp_omada_api_base_url }}
+      - OMADA_CLIENT_ID={{ mcp_omada_client_id }}
+      - OMADA_CLIENT_SECRET={{ mcp_omada_client_secret }}
+      - OMADA_MCP_AUTH_TOKEN={{ mcp_omada_auth_token }}
+      - OMADA_SITE_NAME={{ mcp_omada_site_name }}
+      - OMADA_VERIFY_SSL={{ mcp_omada_verify_ssl }}
+      - OMADA_MCP_PORT={{ mcp_omada_port }}
+    network_mode: host
