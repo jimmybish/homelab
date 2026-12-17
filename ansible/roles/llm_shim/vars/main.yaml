@@ -10,7 +10,8 @@
 # Env contract (FROZEN, see shim.py _ENV_DEFAULTS):
 #   SHIM_UPSTREAM_BASE_URL / SHIM_UPSTREAM_API_KEY / SHIM_API_KEY /
 #   SHIM_UPSTREAM_MODEL / SHIM_TIMEOUT_SECONDS / SHIM_MAX_JSON_RETRIES /
-#   SHIM_PORT - rendered by templates/docker_compose.yaml.j2.
+#   SHIM_STRUCTURED_MAX_TOKENS / SHIM_PORT - rendered by
+#   templates/docker_compose.yaml.j2.
 #
 # Pattern sources: roles/tronbyt_vllm_thinking (local-build compose, folder
 # layout, bind-mounted script + build-on-handler-restart) and roles/honcho
@@ -61,6 +62,14 @@ llm_shim_upstream_model: "Qwen3.8-Flash-Next"
 # Behaviour tuning (frozen plan values; keep in sync with shim.py defaults)
 llm_shim_timeout_seconds: 900
 llm_shim_max_json_retries: 2
+# Output-budget floor for structured (response_format) calls, in tokens.
+# Honcho's deriver sends max_tokens=2500, but the thinking model spends most
+# of it on hidden reasoning before the schema-guided JSON, so the reply
+# truncates (finish_reason=length) and the extractor can never succeed
+# (t_61e6956c). The shim raises a lower client budget to this floor on the
+# structured path only; max_tokens is a cap, not a target, so a generous
+# floor costs nothing on short replies. 0 disables the clamp.
+llm_shim_structured_max_tokens: 16384
 
 # Feature flags: LAN-only API service, no proxy/DNS exposure.
 llm_shim_configure_proxy: false
