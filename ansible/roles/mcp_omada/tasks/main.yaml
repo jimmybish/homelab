@@ -110,6 +110,8 @@
     owner: "{{ docker_user }}"
     group: "{{ docker_user }}"
     force: true
+  no_log: true
+  diff: false
   notify:
     - Start mcp_omada
 

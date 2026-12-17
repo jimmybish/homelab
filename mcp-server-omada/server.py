@@ -111,21 +111,25 @@ class _BearerAuthMiddleware:
 
     def __init__(self, app: Any, expected_token: str) -> None:
         self._app = app
-        self._expected_token = expected_token
+        self._expected_token_bytes = expected_token.encode("utf-8")
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
 
-        auth_header = ""
+        auth_header = b""
         for raw_name, raw_value in scope.get("headers") or ():
             if raw_name.lower() == b"authorization":
-                auth_header = raw_value.decode("latin-1")
+                auth_header = raw_value
                 break
 
-        scheme, _, token = auth_header.partition(" ")
-        if scheme.lower() != "bearer" or not token or not hmac.compare_digest(token, self._expected_token):
+        scheme, _, raw_token = auth_header.partition(b" ")
+        if (
+            scheme.lower() != b"bearer"
+            or not raw_token
+            or not hmac.compare_digest(raw_token, self._expected_token_bytes)
+        ):
             body = json.dumps({"error": "Unauthorized"}).encode("utf-8")
             await send(
                 {
@@ -273,16 +277,31 @@ class OmadaClient:
         page = 1
         page_size = 100
         while True:
-            token = await self._get_token(http)
-            resp = await http.get(
-                f"/openapi/v1/{omadac_id}/sites",
-                params={"page": page, "pageSize": page_size},
-                headers={"Authorization": f"AccessToken={token}"},
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-            if payload.get("errorCode", -1) != 0:
-                raise OmadaAPIError(payload.get("errorCode", -1), payload.get("msg", "Failed to list sites"))
+            payload: Optional[dict[str, Any]] = None
+            for attempt in range(2):
+                token = await self._get_token(http, force_refresh=(attempt == 1))
+                resp = await http.get(
+                    f"/openapi/v1/{omadac_id}/sites",
+                    params={"page": page, "pageSize": page_size},
+                    headers={"Authorization": f"AccessToken={token}"},
+                )
+                if resp.status_code == 401 and attempt == 0:
+                    self._access_token = None
+                    continue
+                resp.raise_for_status()
+                candidate = resp.json()
+                error_code = candidate.get("errorCode", -1)
+                if error_code in TOKEN_ERROR_CODES and attempt == 0:
+                    self._access_token = None
+                    continue
+                if error_code != 0:
+                    raise OmadaAPIError(error_code, candidate.get("msg", "Failed to list sites"))
+                payload = candidate
+                break
+
+            if payload is None:
+                raise RuntimeError("Omada site discovery failed after token refresh retry")
+
             result = payload.get("result") or {}
             sites = result.get("data") or []
             for site in sites:

@@ -103,6 +103,34 @@ class OmadaClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res["result"]["enable"])
         self.assertEqual(token_counter, 2)
 
+    async def test_site_discovery_token_expiry_invalidates_and_retries_once(self) -> None:
+        token_counter = 0
+
+        def handler(method, url, headers, body):
+            nonlocal token_counter
+            if url.path == "/api/info":
+                return 200, {"errorCode": 0, "result": {"omadacId": "omada-1"}}
+            if url.path == "/openapi/authorize/token":
+                token_counter += 1
+                return 200, {
+                    "errorCode": 0,
+                    "result": {"accessToken": f"AT-{token_counter}", "refreshToken": "RT-1", "expiresIn": 7200},
+                }
+            if url.path == "/openapi/v1/omada-1/sites":
+                if headers.get("authorization") == "AccessToken=AT-1":
+                    return 200, {"errorCode": -44112, "msg": "The access token has expired."}
+                self.assertEqual(headers.get("authorization"), "AccessToken=AT-2")
+                return 200, {"errorCode": 0, "result": {"totalRows": 1, "data": [{"name": "Home", "siteId": "site-home"}]}}
+            if url.path == "/openapi/v1/omada-1/sites/site-home/led":
+                self.assertEqual(headers.get("authorization"), "AccessToken=AT-2")
+                return 200, {"errorCode": 0, "result": {"enable": False}}
+            raise AssertionError(f"Unexpected request: {method} {url}")
+
+        client, _ = self._make_client(handler)
+        res = await client.request("GET", "/led")
+        self.assertFalse(res["result"]["enable"])
+        self.assertEqual(token_counter, 2)
+
     async def test_agile_series_switch_fallback_on_39742(self) -> None:
         def handler(method, url, headers, body):
             if url.path == "/api/info":
@@ -237,6 +265,7 @@ class BearerAuthMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         for bad_headers in (
             [],
             [(b"authorization", b"Bearer wrong-token")],
+            [(b"authorization", b"Bearer \xff\xfe")],
             [(b"authorization", b"Basic secret-token-123")],
             [(b"authorization", b"Bearer ")],
         ):
