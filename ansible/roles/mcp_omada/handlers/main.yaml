@@ -1,0 +1,8 @@
+---
+- name: Start mcp_omada
+  become: false
+  community.docker.docker_compose_v2:
+    project_src: "{{ mcp_omada_folder }}"
+    state: restarted
+    remove_orphans: true
+    build: always
