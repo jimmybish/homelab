@@ -1,0 +1,18 @@
+services:
+  mcp-opnsense:
+    build:
+      context: "{{ mcp_opnsense_folder }}/build"
+      dockerfile: Dockerfile
+    image: mcp-opnsense:{{ mcp_opnsense_version }}
+    container_name: mcp-opnsense
+    restart: unless-stopped
+    environment:
+      - OPNSENSE_BASE_URL={{ mcp_opnsense_api_base_url }}
+      - OPNSENSE_API_KEY={{ mcp_opnsense_api_key }}
+      - OPNSENSE_API_SECRET={{ mcp_opnsense_api_secret }}
+      - OPNSENSE_MCP_AUTH_TOKEN={{ mcp_opnsense_auth_token }}
+      - OPNSENSE_MCP_HOST={{ mcp_opnsense_bind_host }}
+      - OPNSENSE_MCP_PORT={{ mcp_opnsense_port }}
+      - OPNSENSE_VERIFY_SSL={{ mcp_opnsense_verify_ssl }}
+      - OPNSENSE_READONLY_INTERFACES={{ mcp_opnsense_readonly_interfaces }}
+    network_mode: host
