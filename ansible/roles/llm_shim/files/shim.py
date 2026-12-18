@@ -12,7 +12,11 @@ engine upstream 400s on every variant of it. This bridge:
     response_format is stripped, and the plain completion is validated on the
     way back: JSON extraction (fence-strip + first balanced object), then
     jsonschema Draft 2020-12 validation, with up to SHIM_MAX_JSON_RETRIES
-    repair retries before a 502. Schemas whose $refs cannot be resolved
+    repair retries before a 502. Structured attempts also carry an output
+    budget floor: the request's max_tokens (either OpenAI spelling) is raised
+    to SHIM_STRUCTURED_MAX_TOKENS when lower, because a reasoning model on a
+    guided-by-prompt schema spends its budget on hidden thinking tokens first
+    and truncates the JSON (finish_reason=length, extractor starves, 502). Schemas whose $refs cannot be resolved
     locally are rejected with 400 BEFORE any upstream call: validation runs
     against an explicit non-retrieving registry, so a remote reference can
     never be fetched and can never escape as a 500. stream=true combined with
@@ -79,6 +83,7 @@ _ENV_DEFAULTS = (
     ("SHIM_UPSTREAM_MODEL", ""),
     ("SHIM_TIMEOUT_SECONDS", "900"),
     ("SHIM_MAX_JSON_RETRIES", "2"),
+    ("SHIM_STRUCTURED_MAX_TOKENS", "16384"),
     ("SHIM_PORT", "4000"),
 )
 ENV = {name: os.environ.get(name, default) for name, default in _ENV_DEFAULTS}
@@ -106,6 +111,36 @@ def refresh_env():
     for name, default in _ENV_DEFAULTS:
         ENV[name] = os.environ.get(name, default)
     return ENV
+
+
+# Fallback for a malformed SHIM_STRUCTURED_MAX_TOKENS (same convention as
+# SHIM_MAX_JSON_RETRIES / SHIM_TIMEOUT_SECONDS parse fallbacks).
+_STRUCTURED_MAX_TOKENS_DEFAULT = 16384
+
+
+def structured_max_tokens_floor():
+    """Int floor from SHIM_STRUCTURED_MAX_TOKENS; 0 disables the clamp.
+
+    Non-numeric or negative input falls back to the documented default so a
+    mis-entered env value cannot silently remove the truncation guard (an
+    explicit 0 is honoured: it is the operator's off-switch).
+    """
+    raw = ENV.get("SHIM_STRUCTURED_MAX_TOKENS", "")
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        log.warning(
+            "SHIM_STRUCTURED_MAX_TOKENS=%r is not an integer; using %d",
+            raw, _STRUCTURED_MAX_TOKENS_DEFAULT,
+        )
+        return _STRUCTURED_MAX_TOKENS_DEFAULT
+    if value < 0:
+        log.warning(
+            "SHIM_STRUCTURED_MAX_TOKENS=%r is negative; using %d",
+            raw, _STRUCTURED_MAX_TOKENS_DEFAULT,
+        )
+        return _STRUCTURED_MAX_TOKENS_DEFAULT
+    return value
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -523,6 +558,41 @@ def repair_instruction(invalid_output, error):
     )
 
 
+def structured_max_tokens(body, floor):
+    """Raise a structured request's output budget to ``floor`` (in place).
+
+    The shim replaces native guided decoding with schema-in-prompt +
+    validation, so a reasoning model spends the request's max_tokens on
+    hidden thinking tokens BEFORE the JSON: honcho's deriver ships
+    max_tokens=2500, the engine burns ~2300 reasoning tokens, and the
+    visible content arrives as an empty or half-written object
+    (finish_reason=length). Every repair retry re-burns the same starved
+    budget, so the loop can never succeed and the caller eats a 502
+    (t_61e6956c: 227/233 deriver batches rejected this way).
+
+    The floor lifts max_tokens (either OpenAI spelling) when the client's
+    value is a positive int below it. max_tokens is an upper bound, not a
+    target: generations that finish early stop at EOS unchanged, so a
+    larger cap adds no latency, it only stops truncation. A client value
+    already above the floor is respected, and absent/non-int/<=0 values
+    are left untouched (no invented budget, same upstream error surface
+    as before for garbage). Returns the key changed, or None.
+    """
+    if not isinstance(floor, int) or floor <= 0:
+        return None
+    for key in ("max_tokens", "max_completion_tokens"):
+        value = body.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            return None
+        if value < floor:
+            body[key] = floor
+            return key
+        return None
+    return None
+
+
 def check_bearer_value(authorization, expected_key):
     """True when ``authorization`` is a bearer token equal to expected_key.
 
@@ -537,6 +607,14 @@ def check_bearer_value(authorization, expected_key):
     # The bearer auth scheme is case-insensitive per RFC 9110.
     scheme, sep, token = authorization.partition(" ")
     if not sep or scheme.lower() != "bearer":
+        return False
+    # PR review finding 4924613428: hmac.compare_digest raises TypeError on
+    # non-ASCII str inputs. Header bytes arrive latin-1-decoded (h11), so a
+    # raw non-ASCII token escaped as a 500 on every authed endpoint; a
+    # mis-vaulted non-ASCII SHIM_API_KEY has the same effect from the other
+    # side (t_e59c64db hardening). Fail closed for either non-conforming
+    # credential; the ASCII compare stays constant-time.
+    if not token.strip().isascii() or not expected.isascii():
         return False
     return hmac.compare_digest(token.strip(), expected)
 
@@ -769,6 +847,18 @@ if WEB_STACK_AVAILABLE:
                 )
         base_messages = build_system_prompt(body.get("messages"), response_format)
         body["messages"] = base_messages
+        # Output-budget floor for the whole structured exchange (see
+        # structured_max_tokens). Applied once here because every repair
+        # attempt re-sends this same body with extra messages.
+        raised_key = structured_max_tokens(
+            body, structured_max_tokens_floor()
+        )
+        if raised_key is not None:
+            log.info(
+                "structured chat raised %s to %s for schema-guided generation",
+                raised_key,
+                body[raised_key],
+            )
         try:
             max_retries = max(0, int(ENV["SHIM_MAX_JSON_RETRIES"] or 2))
         except ValueError:

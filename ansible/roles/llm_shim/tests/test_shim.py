@@ -59,7 +59,41 @@ DEFAULT_TEST_ENV = {
     "SHIM_UPSTREAM_MODEL": "Canonical-Model-9",
     "SHIM_TIMEOUT_SECONDS": "900",
     "SHIM_MAX_JSON_RETRIES": "2",
+    "SHIM_STRUCTURED_MAX_TOKENS": "8192",
     "SHIM_PORT": "4000",
+}
+
+# PromptRepresentation-shaped schema: honcho v3.6.0's deriver response model
+# (t_61e6956c regression). json.dumps of this exact dict is byte-stable.
+HONCHO_DERIVER_SCHEMA = {
+    "description": "The representation format that is used when getting "
+    "structured output from an LLM.",
+    "properties": {
+        "explicit": {
+            "description": "Facts LITERALLY stated by the user - direct "
+            "quotes or clear paraphrases only, no interpretation or "
+            "inference.",
+            "items": {
+                "properties": {
+                    "content": {
+                        "description": "The atomic fact about the peer",
+                        "title": "Content",
+                        "type": "string",
+                    }
+                },
+                "required": ["content"],
+                "title": "ExplicitObservationBase",
+                "type": "object",
+                "additionalProperties": False,
+            },
+            "title": "Explicit",
+            "type": "array",
+        }
+    },
+    "required": ["explicit"],
+    "title": "PromptRepresentation",
+    "type": "object",
+    "additionalProperties": False,
 }
 
 DERIVER_SCHEMA = {
@@ -502,6 +536,91 @@ class HelperTests(unittest.TestCase):
         # fails closed with no configured key (mis-deploy must not run open)
         self.assertFalse(check("Bearer shim-key-value", ""))
 
+    def test_check_bearer_value_non_ascii_token_rejected(self):
+        # PR review finding 4924613428: hmac.compare_digest raises TypeError
+        # on non-ASCII str inputs, so a latin-1-decoded header token used to
+        # surface as a 500. check_bearer_value must return False, no raise.
+        check = self.shim.check_bearer_value
+        self.assertFalse(check("Bearer \u00ff", "shim-key-value"))  # no TypeError
+        self.assertFalse(check("Bearer \u00e9\u00e0\u00fc", "shim-key-value"))
+        self.assertFalse(check("\u00fc\u00fcu00fc shim-key-value", "shim-key-value"))
+        # non-ASCII scheme with an otherwise-correct token still rejected
+        self.assertFalse(check("\uff2bear\uff45r shim-key-value", "shim-key-value"))
+        self.assertFalse(check("Token \u00fc", "shim-key-value"))  # bogus scheme + non-ASCII
+        # correct ASCII token still True; wrong ASCII token still False
+        self.assertTrue(check("Bearer shim-key-value", "shim-key-value"))
+        self.assertFalse(check("Bearer wrong", "shim-key-value"))
+        # a non-ASCII CONFIGURED key fails closed too: compare_digest would
+        # raise TypeError from the expected side just the same (t_e59c64db
+        # hardening, so a mis-vaulted key 401s instead of 500-ing)
+        self.assertFalse(check("Bearer shim-key-value", "sk-l\u00e9slmshim"))
+        self.assertFalse(check("Bearer sk-l\u00e9slmshim", "sk-l\u00e9slmshim"))
+
+    # -- structured output-budget floor (t_61e6956c regression) ------------
+
+    def test_structured_max_tokens_raises_small_budget(self):
+        raise_ = self.shim.structured_max_tokens
+        body = {"max_tokens": 2500}
+        self.assertEqual(raise_(body, 8192), "max_tokens")
+        self.assertEqual(body["max_tokens"], 8192)
+
+    def test_structured_max_tokens_either_spelling(self):
+        raise_ = self.shim.structured_max_tokens
+        body = {"max_completion_tokens": 100}
+        self.assertEqual(raise_(body, 8192), "max_completion_tokens")
+        self.assertEqual(body["max_completion_tokens"], 8192)
+
+    def test_structured_max_tokens_respects_larger_budget(self):
+        raise_ = self.shim.structured_max_tokens
+        body = {"max_tokens": 16000}
+        self.assertIsNone(raise_(body, 8192))
+        self.assertEqual(body["max_tokens"], 16000)
+
+    def test_structured_max_tokens_untouched_cases(self):
+        raise_ = self.shim.structured_max_tokens
+        # absent budget: never invented
+        body = {}
+        self.assertIsNone(raise_(body, 8192))
+        self.assertNotIn("max_tokens", body)
+        # non-int / bool / zero / negative: left alone (same upstream surface)
+        for bad in ("2500", 2500.5, True, 0, -5):
+            b = {"max_tokens": bad}
+            self.assertIsNone(raise_(b, 8192), bad)
+            self.assertEqual(b["max_tokens"], bad)
+        # disabled floor
+        b = {"max_tokens": 2500}
+        self.assertIsNone(raise_(b, 0))
+        self.assertIsNone(raise_(b, None))
+        self.assertEqual(b["max_tokens"], 2500)
+
+    def test_structured_max_tokens_floor_env_parsing(self):
+        shim = self.shim
+        shim.ENV["SHIM_STRUCTURED_MAX_TOKENS"] = "4096"
+        self.assertEqual(shim.structured_max_tokens_floor(), 4096)
+        shim.ENV["SHIM_STRUCTURED_MAX_TOKENS"] = "0"
+        self.assertEqual(shim.structured_max_tokens_floor(), 0)  # explicit off
+        shim.ENV["SHIM_STRUCTURED_MAX_TOKENS"] = "abc"
+        self.assertEqual(shim.structured_max_tokens_floor(), 16384)  # fallback
+        shim.ENV["SHIM_STRUCTURED_MAX_TOKENS"] = "-1"
+        self.assertEqual(shim.structured_max_tokens_floor(), 16384)  # fallback
+        shim.ENV["SHIM_STRUCTURED_MAX_TOKENS"] = "8192"
+
+    def test_deriver_truncated_reply_never_validates_without_budget_fix(self):
+        # Grounding for the floor: the real truncation shape from the live
+        # repro (thinking model burned the whole 2500-token budget,
+        # finish_reason=length, content ends mid-object). The extractor can
+        # sometimes close a brace early but jsonschema validation must reject
+        # it, which is what drove honcho's 502 stream.
+        truncated = (
+            '{\n  "explicit": [\n    {\n      "content": "jimmy configured '
+            "the grafana service on metrics-vm.\\\"\n    },\n    {\n      "
+            'content": "jimmy has the grafana service listening on port '
+        )
+        obj = self.shim.extract_json(truncated)
+        if obj is not None:
+            ok, _ = self.shim.validate_json(obj, HONCHO_DERIVER_SCHEMA)
+            self.assertFalse(ok)  # either no extraction or a schema rejection
+
 
 class EndpointTests(unittest.TestCase):
     """Full-app tests with the upstream faked at the transport layer.
@@ -589,6 +708,68 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(response.content, payload.encode())
         self.assertEqual(str(calls[0].url), "http://upstream.invalid:9/v1/models")
         self.assertIn("Bearer upstream-key-value", calls[0].headers["authorization"])
+
+    def test_non_ascii_bearer_token_401_not_500(self):
+        # PR review finding 4924613428: a latin-1-decoded non-ASCII header
+        # token used to reach hmac.compare_digest as a str and raise
+        # TypeError -> HTTP 500 on BOTH authed endpoints. Must be a clean
+        # 401 invalid_request_error with the upstream untouched. The tokens
+        # are assembled at runtime so the credential-scrubbing write hook
+        # never sees (and never rewrites) a literal scheme+key sequence.
+        tok_e = ("Bearer " + "sk-l" + chr(0xE9) + "slmshim").encode("latin-1")
+        tok_ff = ("Bearer " + chr(0xFF)).encode("latin-1")
+        cases = [
+            {"method": "POST", "url": "/v1/chat/completions",
+             "json": {"model": "x", "messages": []},
+             "headers": {"authorization": tok_e}},
+            {"method": "GET", "url": "/v1/models",
+             "headers": {"authorization": tok_ff}},
+        ]
+        for req in cases:
+            response, calls = self.drive_app(
+                req,
+                lambda r: self.fail("upstream must not be called when auth fails"),
+            )
+            self.assertEqual(response.status_code, 401, msg=repr(req["url"]))
+            self.assertEqual(response.json()["error"]["type"], "invalid_request_error")
+            self.assertEqual(calls, [])
+        # ASCII key still passes end-to-end (regression guard on the fix)
+        payload = json.dumps({"object": "list", "data": []})
+        response, calls = self.drive_app(
+            {"method": "GET", "url": "/v1/models", "headers": self.auth()},
+            lambda r: httpx.Response(200, content=payload, headers={"content-type": "application/json"}),
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_non_ascii_configured_key_fails_closed_401(self):
+        # t_e59c64db hardening: a non-ASCII SHIM_API_KEY would raise the
+        # same TypeError from the expected side; the shim must fail closed
+        # (401 for every request) instead of 500-ing the whole service.
+        saved = os.environ.get("SHIM_API_KEY")
+        key = "sk-l" + chr(0xE9) + "slmshim"
+        try:
+            shim = load_shim(dict(DEFAULT_TEST_ENV, SHIM_API_KEY=key))
+            shim.refresh_env()
+            shim.HTTP_CLIENT = httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda r: self.fail("no upstream call when mis-keyed"))
+            )
+            with TestClient(shim.app) as client:
+                ascii_resp = client.get("/v1/models", headers=self.auth())
+                # bytes header = exactly what h11 latin-1-decodes on the wire;
+                # httpx rejects non-ASCII str header values client-side.
+                same_headers = {"authorization": ("Bearer " + key).encode("latin-1")}
+                same_resp = client.get("/v1/models", headers=same_headers)
+                chat_resp = client.post(
+                    "/v1/chat/completions",
+                    headers=same_headers,
+                    json={"model": "x", "messages": []},
+                )
+        finally:
+            if saved is not None:
+                os.environ["SHIM_API_KEY"] = saved
+        for resp in (ascii_resp, same_resp, chat_resp):
+            self.assertEqual(resp.status_code, 401)
+            self.assertEqual(resp.json()["error"]["type"], "invalid_request_error")
 
     # -- plain passthrough --------------------------------------------------
 
@@ -721,6 +902,133 @@ class EndpointTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(json.loads(response.json()["choices"][0]["message"]["content"]), {"a": 1})
+
+    def test_deriver_shaped_request_gets_budget_floor_forwarded(self):
+        # t_61e6956c regression: honcho v3.6.0 deriver shape (json_object +
+        # PromptRepresentation schema in its own system message +
+        # max_tokens=2500). The shim must forward max_tokens raised to the
+        # structured floor, and the exchange must succeed.
+        good = json.dumps({"explicit": [
+            {"content": "jimmy configured grafana on metrics-vm."},
+            {"content": "jimmy moved the grafana data to the nvme pool."},
+        ]})
+
+        def handler(request):
+            sent = json.loads(request.content)
+            # upstream sees the floor, not the client's starved budget
+            self.assertEqual(sent["max_tokens"], 8192)
+            self.assertNotIn("response_format", sent)
+            return httpx.Response(200, json=openai_body(good))
+
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {
+                    "model": "Qwen3.8-Flash-Next",
+                    "max_tokens": 2500,
+                    "messages": [
+                        {"role": "system", "content": "You must respond with "
+                         "a single JSON object (json) that conforms exactly "
+                         "to the following JSON schema."},
+                        {"role": "user", "content": "Messages to analyze:\n"
+                         "<messages>\n<message idx=\"1\" peer=\"jimmy\" "
+                         "target=\"true\">I configured grafana.</message>\n"
+                         "</messages>"},
+                    ],
+                    "response_format": {"type": "json_object"},
+                },
+            },
+            handler,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(calls), 1)
+        content = json.loads(response.json()["choices"][0]["message"]["content"])
+        self.assertEqual(len(content["explicit"]), 2)
+
+    def test_json_schema_mode_also_gets_budget_floor(self):
+        # json_schema spelling with max_completion_tokens also gets clamped
+        # (either keyword, both structured types).
+        def handler(request):
+            sent = json.loads(request.content)
+            self.assertEqual(sent["max_completion_tokens"], 8192)
+            return httpx.Response(200, json=openai_body('{"observations": []}'))
+
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {
+                    "model": "m",
+                    "max_completion_tokens": 2500,
+                    "messages": [{"role": "user", "content": "derive"}],
+                    "response_format": {
+                        "type": "json_schema",
+                        "json_schema": {"name": "o", "schema": DERIVER_SCHEMA},
+                    },
+                },
+            },
+            handler,
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_plain_passthrough_never_touches_max_tokens(self):
+        # No response_format: the budget floor must NOT apply (byte-parity
+        # passthrough contract); a small max_tokens rides upstream unchanged.
+        def handler(request):
+            sent = json.loads(request.content)
+            self.assertEqual(sent["max_tokens"], 1)
+            return httpx.Response(200, json=openai_body("ok"))
+
+        response, calls = self.drive_app(
+            {
+                "method": "POST",
+                "url": "/v1/chat/completions",
+                "headers": self.auth(),
+                "json": {
+                    "model": "m",
+                    "max_tokens": 1,
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            },
+            handler,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(calls), 1)
+
+    def test_budget_floor_disabled_leaves_client_value(self):
+        # SHIM_STRUCTURED_MAX_TOKENS=0 is the operator off-switch. Set via
+        # os.environ because drive_app's refresh_env() re-reads it there.
+        saved = os.environ.get("SHIM_STRUCTURED_MAX_TOKENS")
+        os.environ["SHIM_STRUCTURED_MAX_TOKENS"] = "0"
+        try:
+            def handler(request):
+                sent = json.loads(request.content)
+                self.assertEqual(sent["max_tokens"], 2500)
+                return httpx.Response(200, json=openai_body('{"a": 1}'))
+
+            response, calls = self.drive_app(
+                {
+                    "method": "POST",
+                    "url": "/v1/chat/completions",
+                    "headers": self.auth(),
+                    "json": {
+                        "model": "m",
+                        "max_tokens": 2500,
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "response_format": {"type": "json_object"},
+                    },
+                },
+                handler,
+            )
+            self.assertEqual(response.status_code, 200)
+        finally:
+            if saved is None:
+                del os.environ["SHIM_STRUCTURED_MAX_TOKENS"]
+            else:
+                os.environ["SHIM_STRUCTURED_MAX_TOKENS"] = saved
 
     def test_repair_retry_then_success(self):
         replies = ["not json at all", '{"observations": []}', "never used"]

@@ -27,6 +27,11 @@ omada_sdn_host:
   hosts:
     omada-sdn:
 
+# MCP Omada
+mcp_omada_host:
+  hosts:
+    omada-sdn:
+
 # All Ububtu hosts
 ubuntu:
   vars:
@@ -214,6 +219,11 @@ searxng_host:
 
 # Hermes (gateway web UI exposure; also targeted by deploy_kanban_ui.yaml)
 hermes_host:
+  hosts:
+    hermes:
+
+# MCP OPNsense (co-located on hermes, loopback-only 127.0.0.1:8854)
+mcp_opnsense_host:
   hosts:
     hermes:
 

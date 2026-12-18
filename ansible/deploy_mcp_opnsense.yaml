@@ -1,0 +1,6 @@
+---
+- name: Install MCP OPNsense
+  hosts: mcp_opnsense_host
+  become: true
+  roles:
+    - mcp_opnsense

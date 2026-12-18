@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tronbyt "vLLM is thinking" poller with a live tok/s readout.
+"""Tronbyt inference-thinking poller (vLLM/TensorFold) with a tok/s readout.
 
 Polls Prometheus (through Grafana) for inference activity. While the model is
 generating it composes an animated 64x32 WebP -- the thinking gif at 32x32 on
@@ -8,13 +8,17 @@ right -- pushes it to the pushed installation, and pins the app. When idle it
 unpins/disables so the default rotation returns.
 
 Decisions implemented (agreed with Jimmy, 2026-09-08/09):
-  * Thinking predicate (aggregate across all model_name series):
-      sum(vllm:num_requests_running) > 0
+  * Thinking predicate (aggregate across both engines and all model series):
+      sum({__name__=~"(vllm|tensorfold):num_requests_(running|waiting)"}) > 0
         OR abs(sum(rate(vllm:generation_tokens_total[1m]))) > 0
+    Keep the existing vLLM rate fallback. TensorFold's token counter updates
+    only after request completion, so it is NOT a realtime activity signal.
   * 10s minimum thinking duration enforced HERE: poll every POLL_INTERVAL (5s),
     enter "thinking" only after enough consecutive positives, leave on the
     FIRST negative poll.
-  * Readout value: sum(rate(vllm:generation_tokens_total[30s])). Refresh is
+  * Readout value: sum of each engine's generation_tokens_total 30s rate.
+    TensorFold's readout is completion-based, not live streaming throughput.
+    Refresh is
     floored by the Prometheus scrape interval (15s) and the device poll
     interval (15s); pushing more often than the value changes is pointless.
   * Number format: one decimal below 100 (e.g. 23.8), plain integer at or
@@ -69,10 +73,17 @@ def refresh_env():
 
 
 DEFAULT_PROMQL = (
-    "(sum(vllm:num_requests_running) > 0) or "
+    '(sum({__name__=~"(vllm|tensorfold):num_requests_(running|waiting)"}) > 0) or '
     "(abs(sum(rate(vllm:generation_tokens_total[1m]))) > 0)"
 )
-DEFAULT_PROMQL_VALUE = "sum(rate(vllm:generation_tokens_total[30s]))"
+_VLLM_RATE = "sum(rate(vllm:generation_tokens_total[30s]))"
+_TENSORFOLD_RATE = "sum(rate(tensorfold:generation_tokens_total[30s]))"
+# Aggregate separately: rate() drops metric names, so a combined selector can
+# collide when both engines have identical labels. `or` preserves either
+# engine alone and leaves the readout unavailable when both are missing.
+DEFAULT_PROMQL_VALUE = (
+    f"({_VLLM_RATE} + {_TENSORFOLD_RATE}) or {_VLLM_RATE} or {_TENSORFOLD_RATE}"
+)
 
 # Sampled from the thinking emoji in think.gif (dominant saturated pixel).
 YELLOW = (0xFB, 0xC8, 0x4C)
@@ -277,7 +288,7 @@ def thinking_now():
     """True if the model is generating; None if the answer is unknown.
 
     An empty result vector is a real answer -- no series means nothing is
-    generating (vLLM down or unscraped), so it returns False. Only transport
+    generating (both engines down or unscraped), so it returns False. Only transport
     and HTTP failures return None, so a transient Grafana blip cannot falsely
     clear the display.
     """

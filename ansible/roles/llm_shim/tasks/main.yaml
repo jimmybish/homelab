@@ -3,6 +3,18 @@
 # shim.py copied into the deploy folder), LAN-only published port, vaulted
 # SHIM_* env. Secrets arrive from group_vars/all (vault): llm_shim_api_key,
 # llm_shim_upstream_key, llm_shim_ufw_source_cidr_secret.
+#
+# PR#40 finding 4924613385: the deploy+verify spine below was untagged, so
+# a --tags llm_shim run loaded the role (the include_role tagging from
+# 22c9c29) but skipped every task that actually deploys or validates,
+# exiting green having converged nothing. Fix: tag the whole spine
+# llm_shim. Handlers need no task-side change -- per the Ansible docs
+# handlers "ignore all tags" and run when notified by a tagged task
+# (probed on ansible-core 2.17). The meta: flush_handlers task, however,
+# IS subject to tag filtering (also probed: untagged, it is skipped and
+# the restart is deferred to the end of the play, AFTER the live-code
+# gate -- which would then fail closed against the pre-restart process),
+# so it carries llm_shim too.
 
 - name: Require the llm_shim secrets to exist
   ansible.builtin.assert:
@@ -16,17 +28,27 @@
       llm_shim_ufw_source_cidr_secret.
     success_msg: "All llm_shim secrets are present."
   no_log: true
+  tags:
+    - llm_shim
 
 - name: Ensure docker-compose is installed
   ansible.builtin.package:
     name: docker-compose
     state: present
+  # Tagged so a standalone --tags llm_shim run converges the full present
+  # path, not just the tasks that already carry the tag (PR#40 finding
+  # 4924613385: untagged prerequisites made a tagged run exit RC=0 having
+  # deployed nothing).
+  tags:
+    - llm_shim
 
 - name: Ensure Docker service is running
   ansible.builtin.service:
     name: docker
     state: started
     enabled: true
+  tags:
+    - llm_shim
 
 - name: Resolve the published host address for DOCKER-USER enforcement
   # The jump/guard/lockdown matchers pin the ORIGINAL host destination/port
@@ -51,6 +73,8 @@
     owner: root
     group: "{{ docker_user }}"
     mode: '0750'
+  tags:
+    - llm_shim
 
 - name: Deploy shim script
   ansible.builtin.copy:
@@ -59,6 +83,8 @@
     mode: '0644'
   notify:
     - Restart LLM Shim
+  tags:
+    - llm_shim
 
 - name: Deploy shim image Dockerfile
   ansible.builtin.copy:
@@ -67,6 +93,8 @@
     mode: '0644'
   notify:
     - Restart LLM Shim
+  tags:
+    - llm_shim
 
 - name: Deploy llm_shim compose file
   ansible.builtin.template:
@@ -82,6 +110,8 @@
   diff: false
   notify:
     - Restart LLM Shim
+  tags:
+    - llm_shim
 
 # --- Applied-code fingerprint (PR#40 finding 4908217181) --------------------
 # shim.py is bind-mounted read-only, so a successful copy task leaves NEW
@@ -233,9 +263,18 @@
     remove_orphans: true
     wait: true
     wait_timeout: 300
+  tags:
+    - llm_shim
 
 - name: Apply pending llm_shim restart
+  # Tagged (kanban_ui house pattern, roles/kanban_ui/tasks/main.yaml:397):
+  # the flush must land in the tagged deployment path, in order, so a
+  # --tags llm_shim run actually executes a notified restart instead of
+  # discarding it and failing the live-code gate below (PR#40 finding
+  # 4924613385).
   ansible.builtin.meta: flush_handlers
+  tags:
+    - llm_shim
 
 - name: Wait for llm_shim listener
   ansible.builtin.wait_for:
@@ -243,9 +282,13 @@
     port: "{{ llm_shim_port | int }}"
     state: started
     timeout: 300
+  tags:
+    - llm_shim
 
 - name: Gather listening port facts
   community.general.listen_ports_facts:
+  tags:
+    - llm_shim
 
 - name: Assert llm_shim is listening only on the LAN address
   # LAN-only posture gate (honcho pattern): anything bound on 0.0.0.0 or a
@@ -266,6 +309,8 @@
       {{ ansible_facts.tcp_listen
          | selectattr('port', 'equalto', llm_shim_port | int)
          | list }}
+  tags:
+    - llm_shim
 
 - name: Wait for the unauthenticated /health endpoint
   # /health is open in shim.py by design (readiness only, no config leak).
@@ -283,6 +328,8 @@
   retries: "{{ llm_shim_readiness_retries }}"
   delay: "{{ llm_shim_readiness_delay }}"
   changed_when: false
+  tags:
+    - llm_shim
 
 - name: Assert the data plane rejects anonymous requests
   # Bearer gate (pinned): /v1/chat/completions and /v1/models must 401
@@ -293,6 +340,8 @@
     method: GET
     status_code: [401]
   changed_when: false
+  tags:
+    - llm_shim
 
 - name: Verify the live container runs the deployed code
   # Post-flush gate. Round-12 finding 2: hashing the bind-mounted
