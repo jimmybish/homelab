@@ -219,6 +219,10 @@
        + (['honcho-embeddings'] if honcho_embedding_enabled | default(false) else []) }}
   register: honcho_container_info
   changed_when: false
+  # Review finding (PR#45 c4974410486): full container inspection includes
+  # Config.Env (DB password, JWT secret, shim bearer key). Suppress output;
+  # the registered result stays available to the assertions below.
+  no_log: true
 
 - name: Assert Honcho containers are running
   ansible.builtin.assert:
