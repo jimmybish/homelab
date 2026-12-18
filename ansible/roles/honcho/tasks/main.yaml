@@ -1,0 +1,533 @@
+---
+# Honcho self-hosted deployment (dev A card t_b0564bec).
+# API-only LAN service: no SWAG proxy, no DNS alias (honcho_configure_proxy /
+# honcho_configure_dns are false in vars/main.yaml), so the runbook steps 6
+# and 7 (proxy config, pfSense DNS) are intentionally absent.
+
+- name: Ensure docker-compose is installed
+  ansible.builtin.package:
+    name: docker-compose
+    state: present
+
+- name: Ensure Docker service is running
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Setup Honcho stack directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ docker_user }}"
+    group: "{{ docker_user }}"
+    mode: "0755"
+  loop:
+    - "{{ honcho_folder }}"
+    - "{{ honcho_database_folder }}"
+    - "{{ honcho_redis_folder }}"
+    - "{{ honcho_embedding_folder }}"
+
+- name: Reconcile Honcho redis data dir ownership recursively
+  # The redis image entrypoint (running as root by default) chowns /data to
+  # uid 999 on every start, flipping the bind-mount parent away from the
+  # 2001:2001 0755 the task above enforces - permanent changed=1 churn
+  # (review r1 finding 4). The compose service now pins user= honcho_redis_run_as
+  # (uid below) so the entrypoint skips that chown, and this recursive pass
+  # migrates the legacy 999-owned AOF/RDB files once. Owner/group only, no
+  # mode enforcement, so it converges to ok on every later run.
+  ansible.builtin.file:
+    path: "{{ honcho_redis_folder }}"
+    state: directory
+    owner: "{{ docker_user }}"
+    group: "{{ docker_user }}"
+    recurse: true
+  no_log: true
+
+- name: Resolve compose run-as uid:gid for the redis service
+  # docker_user is vaulted; resolve its numeric ids at deploy time so the
+  # compose user: field carries no username the container cannot map.
+  ansible.builtin.command:
+    argv: [getent, passwd, "{{ docker_user }}"]
+  register: honcho_redis_passwd
+  changed_when: false
+  no_log: true
+
+- name: Set redis run-as fact
+  ansible.builtin.set_fact:
+    honcho_redis_run_as: >-
+      {{ (honcho_redis_passwd.stdout.split(':'))[2] }}:{{ (honcho_redis_passwd.stdout.split(':'))[3] }}
+  no_log: true
+
+- name: Assert Honcho LAN bind is a valid single address
+  ansible.builtin.assert:
+    that:
+      - honcho_bind_address is match('^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$')
+      - honcho_bind_address != '0.0.0.0'
+    fail_msg: >-
+      honcho_bind_address must be a single non-wildcard IPv4 address so the
+      API stays LAN-bound and database/redis stay unpublished.
+    success_msg: "Honcho bind address {{ honcho_bind_address }} is explicit."
+
+- name: Assert Honcho PostgreSQL identifiers are plain names
+  # Review r2 finding 1: the compose database healthcheck renders these into
+  # exec-form argv (no shell), and POSTGRES_USER/POSTGRES_DB/DB_CONNECTION_URI
+  # pass through the same template. Constrain them to bare PostgreSQL
+  # identifiers so no value can carry quoting, shell, or URL-structure
+  # surprises into the rendered compose.
+  ansible.builtin.assert:
+    that:
+      - item is match('^[a-z_][a-z0-9_]*$')
+    fail_msg: >-
+      {{ item }} is not a bare [a-z_][a-z0-9_]* identifier; honcho postgres
+      user/database must never contain quoting or shell metacharacters.
+    success_msg: "PostgreSQL identifiers are plain names."
+  loop:
+    - "{{ honcho_postgres_user }}"
+    - "{{ honcho_postgres_database }}"
+
+- name: Remove legacy Anywhere Honcho API rule (pre source-pinning)
+  # The original rule (dev A) opened 8000/tcp to Anywhere. hermes runs other
+  # published services, so the default-deny posture must not be widened for
+  # Honcho (and no rule is needed at all for LAN-internal clients on the same
+  # subnet - pfSense/ LAN is trusted). Pin the source to the Hermes fleet
+  # subnet, and delete the stale Anywhere variant if it exists.
+  community.general.ufw:
+    rule: allow
+    port: "{{ honcho_port | string }}"
+    proto: tcp
+    delete: true
+  when: ansible_os_family == "Debian" and not (honcho_ufw_allow_anywhere | default(false))
+
+- name: Allow Honcho API port through UFW (source-pinned)
+  community.general.ufw:
+    rule: allow
+    port: "{{ honcho_port | string }}"
+    proto: tcp
+    from_ip: "{{ honcho_ufw_source }}"
+    direction: in
+  when:
+    - ansible_os_family == "Debian"
+    - not (honcho_ufw_allow_anywhere | default(false))
+  loop: "{{ honcho_ufw_sources }}"
+  loop_control:
+    loop_var: honcho_ufw_source
+
+- name: Allow Honcho API port through UFW (anywhere, opt-in only)
+  community.general.ufw:
+    rule: allow
+    port: "{{ honcho_port | string }}"
+    proto: tcp
+  when: honcho_ufw_allow_anywhere | default(false)
+
+# --- DOCKER-USER enforcement (PR#45 finding 4974410447) ----------------------
+# UFW gates INPUT; Docker publishes via DNAT into FORWARD, so the UFW source
+# rule above does NOT restrict the published bridge port. Hosts outside
+# honcho_ufw_sources that can route to honcho_bind_address could otherwise
+# still reach :8000. The real restriction is a service-scoped DOCKER-USER
+# chain converging before the port is published and re-converging on every
+# daemon restart via a systemd oneshot pulled in by a docker.service.d
+# Wants= drop-in (house precedent: roles/llm_shim PR#40 finding 4880427841,
+# roles/kanban_ui PR#13 rounds 4-18). Honcho-local divergence, documented in
+# files/docker_user_enforce.sh: hermes co-hosts three enforced tuples, so
+# the converger accepts the sibling PAIR as inert peers AND never inserts
+# ahead of a foreign jump - the siblings' reviewed single-peer scripts and
+# their --check position scans stay untouched and green. Fail-closed at
+# every step: the pre-publish lockdown DROP lands BEFORE Compose can
+# publish; the reconvergence guard DROP lands BEFORE the stale jump is
+# deleted; both are swept ONLY after the managed set verifies live against
+# the kernel. Teardown path: (ansible-playbook ... -e honcho_state=absent
+# --tags honcho_firewall) removes jump+guard+prelock+chain+unit+drop-in+
+# script declaratively.
+- name: Install the pre-publish DOCKER-USER lockdown
+  # Runs BEFORE the Compose tasks so the port is never published without a
+  # DROP covering the original host tuple (no container-IP or Docker-API
+  # dependency; ansible.builtin.script is pushed from files/ so a first
+  # deploy does not depend on the installed copy existing yet).
+  ansible.builtin.script:
+    cmd: docker_user_enforce.sh --pre-lock
+  environment:
+    HONCHO_CONTAINER: honcho-api
+    HONCHO_PORT: "{{ honcho_port }}"
+    HONCHO_HOST_IP: "{{ honcho_bind_address }}"
+    HONCHO_ALLOW_LIST: >-
+      {{ (honcho_ufw_sources | join(';')) if honcho_docker_user_allow_lan | default(true) else '' }}
+    HONCHO_PEER_HOST_IP: "{{ ansible_default_ipv4.address }}"
+    HONCHO_PEERS: "{{ honcho_docker_user_peers }}"
+  register: honcho_fw_prelock
+  changed_when: "'lockdown installed' in honcho_fw_prelock.stdout"
+  failed_when: honcho_fw_prelock.rc != 0
+  no_log: true
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'present'
+    - not ansible_check_mode
+  # honcho_firewall only: the rest of this role's spine is untagged, so a
+  # `honcho` tag here would make --tags honcho run ONLY the firewall tasks
+  # (misleading); an untagged full run executes everything regardless.
+  tags:
+    - honcho_firewall
+
+- name: Deploy Honcho Docker Compose definition
+  ansible.builtin.template:
+    src: templates/docker_compose.yaml.j2
+    dest: "{{ honcho_folder }}/docker-compose.yaml"
+    mode: "0640"
+    owner: "{{ docker_user }}"
+    group: "{{ docker_user }}"
+    force: true
+  no_log: true
+  diff: false
+  notify:
+    - Restart Honcho
+
+- name: Run Honcho Docker Compose project
+  become: false
+  community.docker.docker_compose_v2:
+    project_src: "{{ honcho_folder }}"
+    state: present
+    remove_orphans: true
+    wait: true
+    wait_timeout: 600
+
+- name: Apply pending Honcho restart
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for Honcho API listener
+  ansible.builtin.wait_for:
+    host: "{{ honcho_bind_address }}"
+    port: "{{ honcho_port | int }}"
+    state: started
+    timeout: 300
+
+- name: Gather listening port facts
+  community.general.listen_ports_facts:
+
+- name: Assert Honcho API is listening only on the LAN bind address
+  ansible.builtin.assert:
+    that:
+      - honcho_listeners | length > 0
+      - honcho_listeners | map(attribute='address') | unique | list == [honcho_bind_address]
+    fail_msg: >-
+      Honcho port {{ honcho_port }} is not restricted to {{ honcho_bind_address }}
+      (found: {{ honcho_listeners | map(attribute='address') | unique | list }}).
+    success_msg: >-
+      Honcho port {{ honcho_port }} is bound to {{ honcho_bind_address }} only.
+  vars:
+    honcho_listeners: >-
+      {{ ansible_facts.tcp_listen
+         | selectattr('port', 'equalto', honcho_port | int)
+         | list }}
+
+- name: Assert database and redis ports are not published on the host
+  ansible.builtin.assert:
+    that:
+      - 5432 not in (ansible_facts.tcp_listen | map(attribute='port') | list)
+      - 6379 not in (ansible_facts.tcp_listen | map(attribute='port') | list)
+    fail_msg: >-
+      database (5432) or redis (6379) is published on the host; pinned
+      decision requires compose-internal-only exposure.
+    success_msg: "PostgreSQL and Redis remain compose-internal."
+
+- name: Wait for Honcho unauthenticated health endpoint
+  ansible.builtin.uri:
+    url: "http://{{ honcho_bind_address }}:{{ honcho_port }}/health"
+    method: GET
+    return_content: true
+    status_code: 200
+  register: honcho_health
+  until: >-
+    honcho_health.status == 200 and
+    honcho_health.json | default({}) | dict2items | selectattr('key', 'equalto', 'status')
+    | map(attribute='value') | first | default('') == 'ok'
+  retries: "{{ honcho_readiness_retries }}"
+  delay: "{{ honcho_readiness_delay }}"
+  changed_when: false
+
+- name: Assert authenticated routes reject anonymous requests
+  # AUTH_USE_AUTH=true gate (pinned): /health is intentionally public in
+  # upstream src/main.py but the data plane must require a JWT. Verified
+  # on-host: GET /v3/workspaces is not a route (405), POST is the mutating
+  # entrypoint and answers 401 without a token (auth runs before validation).
+  ansible.builtin.uri:
+    url: "http://{{ honcho_bind_address }}:{{ honcho_port }}/v3/workspaces"
+    method: POST
+    body_format: json
+    body: {}
+    status_code: [401, 403]
+  register: honcho_auth_gate
+  changed_when: false
+
+- name: Inspect Honcho containers
+  become: false
+  community.docker.docker_container_info:
+    name: "{{ item }}"
+  loop: >-
+    {{ ['honcho-api', 'honcho-deriver', 'honcho-database', 'honcho-redis']
+       + (['honcho-embeddings'] if honcho_embedding_enabled | default(false) else []) }}
+  register: honcho_container_info
+  changed_when: false
+  # Review finding (PR#45 c4974410486): full container inspection includes
+  # Config.Env (DB password, JWT secret, shim bearer key). Suppress output;
+  # the registered result stays available to the assertions below.
+  no_log: true
+
+- name: Assert Honcho containers are running
+  ansible.builtin.assert:
+    that:
+      - honcho_container_info.results[idx].exists
+      - honcho_container_info.results[idx].container.State.Status == 'running'
+    fail_msg: >-
+      Honcho container {{ item }} is {{
+      'missing' if not honcho_container_info.results[idx].exists
+      else honcho_container_info.results[idx].container.State.Status }}.
+    success_msg: "Honcho container {{ item }} is running."
+  loop: "{{ honcho_container_info.results | map(attribute='item') | list }}"
+  loop_control:
+    index_var: idx
+
+# --- DOCKER-USER enforcement spine (PR#45 finding 4974410447) ---------------
+# All tasks here carry honcho_firewall (untagged runs always execute them;
+# --tags honcho_firewall runs the whole path standalone, including the
+# absent-state teardown). Env values arrive via environment, never
+# interpolated into shell syntax; the vaulted LAN CIDRs are the only
+# secrets in scope, hence no_log on the tasks that pass them.
+- name: Deploy the DOCKER-USER honcho enforcement script
+  ansible.builtin.copy:
+    src: docker_user_enforce.sh
+    dest: "{{ honcho_fw_script_path }}"
+    owner: root
+    group: root
+    mode: '0750'
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'present'
+  tags:
+    - honcho_firewall
+
+- name: Install the boot-time DOCKER-USER convergence unit
+  # Type=oneshot + RemainAfterExit: runs once after docker.service at boot,
+  # and re-fires on every daemon start via the drop-in below (kanban-ui
+  # round-8 lesson: Requires=/PartOf= are forward-only for deactivation).
+  # no_log + diff:false: the rendered unit embeds vaulted LAN CIDRs in an
+  # Environment line and the vaulted bind address in HONCHO_HOST_IP, and
+  # the default diff would echo them into play output (same discipline as
+  # the compose template task and the llm_shim unit).
+  ansible.builtin.template:
+    src: honcho_docker_user.service.j2
+    dest: /etc/systemd/system/honcho-docker-user.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: honcho_fw_unit
+  no_log: true
+  diff: false
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'present'
+  tags:
+    - honcho_firewall
+
+- name: Ensure the docker.service.d drop-in directory exists
+  # The template module refuses to create parent directories, and a stock
+  # docker install may have no docker.service.d yet.
+  ansible.builtin.file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'present'
+  tags:
+    - honcho_firewall
+
+- name: Install the docker.service reverse-dependency drop-in
+  # Wants=honcho-docker-user.service (no ordering edges of its own: the
+  # daemon must never gain an edge onto the oneshot -- that would be a
+  # start-order cycle against the oneshot's After=docker.service).
+  # template: content-diffs the installed file, so existing installs gain
+  # the dependency on the next role run with no manual systemctl.
+  ansible.builtin.template:
+    src: docker_service_honcho_pullin.conf.j2
+    dest: /etc/systemd/system/docker.service.d/60-honcho-docker-user.conf
+    owner: root
+    group: root
+    mode: '0644'
+  register: honcho_fw_dropin
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'present'
+  tags:
+    - honcho_firewall
+
+- name: Reload systemd after (re)installing the convergence unit or drop-in
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'present'
+    - not ansible_check_mode
+    - honcho_fw_unit is changed or honcho_fw_dropin is changed
+  tags:
+    - honcho_firewall
+
+- name: Verify Docker activation pulls the convergence unit in
+  # Behavior check for the drop-in (runs every play): the LOADED systemd
+  # graph must show docker.service Wants the oneshot. A stale install
+  # (drop-in file present but never reloaded) or a deleted drop-in fails
+  # here instead of silently leaving the daemon without the pull-in.
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - docker.service
+      - -p
+      - Wants
+      - --value
+  register: honcho_fw_wants
+  changed_when: false
+  failed_when: "'honcho-docker-user.service' not in honcho_fw_wants.stdout"
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'present'
+    - not ansible_check_mode
+  tags:
+    - honcho_firewall
+
+- name: Enable the DOCKER-USER honcho convergence unit
+  ansible.builtin.systemd:
+    name: honcho-docker-user.service
+    enabled: true
+    daemon_reload: true
+    state: started
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'present'
+    - not ansible_check_mode
+  tags:
+    - honcho_firewall
+
+- name: Converge the DOCKER-USER honcho ruleset now
+  # Immediate convergence in this play (the unit covers boot). The script
+  # exits 0 without touching the kernel when the exact managed state is
+  # already live, so re-runs report changed=false (idempotence evidence).
+  ansible.builtin.command:
+    argv:
+      - "{{ honcho_fw_script_path }}"
+  environment:
+    HONCHO_CONTAINER: honcho-api
+    HONCHO_PORT: "{{ honcho_port }}"
+    HONCHO_HOST_IP: "{{ honcho_bind_address }}"
+    HONCHO_ALLOW_LIST: >-
+      {{ (honcho_ufw_sources | join(';')) if honcho_docker_user_allow_lan | default(true) else '' }}
+    HONCHO_PEER_HOST_IP: "{{ ansible_default_ipv4.address }}"
+    HONCHO_PEERS: "{{ honcho_docker_user_peers }}"
+  register: honcho_fw_converge
+  changed_when: "'converged' in honcho_fw_converge.stdout and 'already converged' not in honcho_fw_converge.stdout"
+  failed_when: honcho_fw_converge.rc != 0
+  no_log: true
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'present'
+    - not ansible_check_mode
+  tags:
+    - honcho_firewall
+
+- name: Verify the DOCKER-USER honcho ruleset is live
+  # Behavior check per the post-deployment standard: --check exits 0 only
+  # when the managed ruleset matches the live kernel state IN THE EXPECTED
+  # POSITION for the published host tuple (jump first among rules that
+  # constrain it, after the two sibling jumps, which are inert for :8000;
+  # private chain exactly the ordered rules). Runs every play, so drift
+  # from a docker daemon restart is detected here and healed by the
+  # converge task on the next pass; within this play, failure is fatal
+  # (fail-closed: a deployment must not report success without
+  # enforcement).
+  ansible.builtin.command:
+    argv:
+      - "{{ honcho_fw_script_path }}"
+      - "--check"
+  environment:
+    HONCHO_CONTAINER: honcho-api
+    HONCHO_PORT: "{{ honcho_port }}"
+    HONCHO_HOST_IP: "{{ honcho_bind_address }}"
+    HONCHO_ALLOW_LIST: >-
+      {{ (honcho_ufw_sources | join(';')) if honcho_docker_user_allow_lan | default(true) else '' }}
+    HONCHO_PEER_HOST_IP: "{{ ansible_default_ipv4.address }}"
+    HONCHO_PEERS: "{{ honcho_docker_user_peers }}"
+  register: honcho_fw_verify
+  changed_when: false
+  failed_when: honcho_fw_verify.rc != 0
+  no_log: true
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'present'
+    - not ansible_check_mode
+  tags:
+    - honcho_firewall
+
+- name: Tear down the DOCKER-USER honcho enforcement
+  # Declarative uninstall path (honcho_state: absent): remove every jump,
+  # guard and prelock copy, then flush + unregister the chain. Via
+  # ansible.builtin.script (kanban-ui r5 finding 4323915133 lesson): the
+  # absent path deletes the installed copy at honcho_fw_script_path, so
+  # repeatable cleanup must not depend on it. Idempotent on a clean host.
+  ansible.builtin.script:
+    cmd: docker_user_enforce.sh --teardown
+  environment:
+    HONCHO_CONTAINER: honcho-api
+    HONCHO_PORT: "{{ honcho_port }}"
+  register: honcho_fw_teardown
+  changed_when: "'torn down' in honcho_fw_teardown.stdout"
+  failed_when: honcho_fw_teardown.rc != 0
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'absent'
+  tags:
+    - honcho_firewall
+
+- name: Disable and remove the convergence unit and drop-in
+  # Completes the absent path: unit (disabled first so it can never
+  # re-fire), Docker-side pull-in drop-in, then daemon-reload, so nothing
+  # can resurrect rules for a service that no longer exists.
+  ansible.builtin.systemd:
+    name: honcho-docker-user.service
+    enabled: false
+    state: stopped
+  register: honcho_fw_unit_teardown
+  failed_when:
+    - honcho_fw_unit_teardown is failed
+    - "'Could not find the requested service' not in honcho_fw_unit_teardown.msg | default('')"
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'absent'
+  tags:
+    - honcho_firewall
+
+- name: Remove the unit, drop-in, and enforcement script files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/honcho-docker-user.service
+    - /etc/systemd/system/docker.service.d/60-honcho-docker-user.conf
+    - "{{ honcho_fw_script_path }}"
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'absent'
+  tags:
+    - honcho_firewall
+
+- name: Reload systemd after unit removal
+  # The teardown path leaves the unit files removed; reload clears the
+  # systemd in-memory cache so a later boot cannot run a ghost unit.
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when:
+    - ansible_os_family == "Debian"
+    - honcho_state | default('present') == 'absent'
+    - not ansible_check_mode
+  tags:
+    - honcho_firewall

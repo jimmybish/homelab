@@ -206,6 +206,12 @@ llm_shim_host:
   hosts:
     hermes:
 
+# Honcho memory provider (api + deriver + pgvector + redis). All LLM tiers
+# route through the llm_shim (card t_50fa2e91); no separate sidecar group.
+honcho_host:
+  hosts:
+    hermes:
+
 # SearXNG
 searxng_host:
   hosts:
