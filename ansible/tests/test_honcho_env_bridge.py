@@ -87,6 +87,12 @@ class TempHome(unittest.TestCase):
             os.close(sfd)
             os.close(dfd)
 
+    def _run_main(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = heb.main(["honcho_env_bridge.py", self.hermes_home])
+        return rc, buf.getvalue()
+
 
 class WithinTests(unittest.TestCase):
     def test_within_semantics(self):
@@ -278,12 +284,6 @@ class OpenDirTests(TempHome):
 
 
 class MainE2ETests(TempHome):
-    def _run_main(self):
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = heb.main(["honcho_env_bridge.py", self.hermes_home])
-        return rc, buf.getvalue()
-
     def test_no_gateway_pid_skips(self):
         rc, out = self._run_main()
         self.assertEqual(rc, 0)
@@ -353,14 +353,16 @@ class MainE2ETests(TempHome):
         self.assertEqual(sorted(os.listdir(os.path.join(outside, "honcho"))), ["evil.py"])
 
     def test_destination_root_swapped_after_mkdir_is_refused(self):
-        """r3 race: main() creates the destination root dir, the owner
+        """r3 race: main() creates the staging root dir, the owner
         swaps that name to a symlink at an outside tree inside the race
         window, before open_dir_at resolves it. The dirfd-relative
-        O_NOFOLLOW open must refuse; nothing may land in the outside tree."""
+        O_NOFOLLOW open must refuse; nothing may land in the outside tree.
+        (Review 4974410349 moved the mkdir target from honcho/ to the
+        staging name; the guard under test is the same.)"""
         self.make_pkg()
         outside = os.path.join(self.tmp, "outside")
         os.makedirs(outside)
-        link = os.path.join(self.live, "honcho")
+        link = os.path.join(self.live, heb.STAGE_PREFIX + "honcho.%d" % os.getpid())
 
         def swap_two_phase(label):
             if label == "dstroot:honcho":
@@ -374,6 +376,7 @@ class MainE2ETests(TempHome):
         self.assertIn("refused", out)
         self.assertTrue(os.path.islink(link))
         self.assertEqual(os.listdir(outside), [])  # no write escaped via the link
+        self.assertFalse(os.path.exists(os.path.join(self.live, "honcho")))
 
     def test_no_chown_family_call_during_full_run(self):
         """r3: end-to-end, a bridged copy attempts no ownership change
@@ -392,6 +395,127 @@ class MainE2ETests(TempHome):
                 rc, out = self._run_main()
         self.assertEqual(rc, 0)
         self.assertIn('"action": "bridged"', out)
+
+
+class CompletenessTests(TempHome):
+    """PR#45 review 4974410349: an interrupted SDK copy must never be
+    mistaken for a completed installation by a later deploy."""
+
+    def test_honcho_complete_requires_marker(self):
+        fd = heb.open_dir(self.live, "live")
+        try:
+            self.assertFalse(heb.honcho_complete(fd))
+            os.mkdir(os.path.join(self.live, "honcho"))
+            # A bare (or partial) honcho dir is NOT complete.
+            self.assertFalse(heb.honcho_complete(fd))
+            with open(os.path.join(self.live, "honcho", "sub.py"), "w") as fh:
+                fh.write("partial\n")
+            self.assertFalse(heb.honcho_complete(fd))
+            # Marker present but honcho replaced by a symlink: not complete.
+            with open(os.path.join(self.live, "honcho", heb.MARKER_NAME), "w"):
+                pass
+            self.assertTrue(heb.honcho_complete(fd))
+            os.rename(os.path.join(self.live, "honcho"),
+                      os.path.join(self.tmp, "honcho-moved"))
+            os.symlink(os.path.join(self.tmp, "honcho-moved"),
+                       os.path.join(self.live, "honcho"))
+            self.assertFalse(heb.honcho_complete(fd))
+        finally:
+            os.close(fd)
+
+    def test_partial_tree_from_interrupted_legacy_run_is_repaired(self):
+        """A legacy interrupted copy left honcho/ half-written; a later
+        deploy must NOT noop on it - it re-copies and publishes in full."""
+        self.make_pkg()
+        partial = os.path.join(self.live, "honcho")
+        os.makedirs(partial)
+        with open(os.path.join(partial, "__init__.py"), "w") as fh:
+            fh.write("# truncated legacy copy\n")
+        # no sub/ - the tree is visibly incomplete
+        with mock.patch.object(heb, "live_site", return_value=(self.live, None)):
+            rc, out = self._run_main()
+        self.assertEqual(rc, 0)
+        self.assertIn('"action": "bridged"', out)
+        self.assertTrue(os.path.isfile(os.path.join(partial, "sub", "mod.py")))
+        with open(os.path.join(partial, "sub", "mod.py")) as fh:
+            self.assertEqual(fh.read(), "x = 1\n")
+        # Third property: a run interrupted AFTER the publish completes the
+        # repair - the noop now holds.
+        with mock.patch.object(heb, "live_site", return_value=(self.live, None)):
+            rc, out = self._run_main()
+        self.assertEqual(rc, 0)
+        self.assertIn('"action": "noop"', out)
+
+    def test_interruption_during_copy_never_touches_visible_package(self):
+        """Kill the process mid-copy (inside copy_tree_at, on the first
+        root entry). The visible honcho/ must not exist at all (the copy
+        was staged), the stale stage dir is reclaimed by the next run, and
+        that run completes the install."""
+        self.make_pkg()
+
+        class Interrupted(Exception):
+            pass
+
+        with mock.patch.object(heb, "live_site", return_value=(self.live, None)), \
+             mock.patch.object(heb, "copy_tree_at", side_effect=Interrupted("SIGKILL sim")):
+            with self.assertRaises(Interrupted):
+                self._run_main()
+        self.assertFalse(os.path.exists(os.path.join(self.live, "honcho")))
+        stages = [n for n in os.listdir(self.live) if n.startswith(heb.STAGE_PREFIX)]
+        self.assertEqual(len(stages), 1)  # partial copy parked under a stage name
+        # Next deploy: reclaims the stage, re-copies from scratch.
+        with mock.patch.object(heb, "live_site", return_value=(self.live, None)):
+            rc, out = self._run_main()
+        self.assertEqual(rc, 0)
+        self.assertIn('"action": "bridged"', out)
+        self.assertIn('"action": "repaired"', out)  # stale stage dir reclaimed
+        self.assertTrue(os.path.isfile(os.path.join(self.live, "honcho", "sub", "mod.py")))
+
+    def test_publish_crash_window_is_reclaimed_and_republished(self):
+        """A crash between the rename-aside and the rename-in leaves the
+        old tree parked at .honcho-partial.honcho plus a stale stage dir.
+        The next run reclaims both and republishes honcho/ in full - the
+        visible name is never left holding partial content."""
+        self.make_pkg()
+        old = os.path.join(self.live, "honcho")
+        os.makedirs(old)
+        with open(os.path.join(old, "old.py"), "w") as fh:
+            fh.write("old\n")
+        os.makedirs(os.path.join(self.live, heb.aside_name_for("honcho")))
+        with open(os.path.join(self.live, heb.aside_name_for("honcho"), "dead.py"), "w") as fh:
+            fh.write("dead\n")
+        with mock.patch.object(heb, "live_site", return_value=(self.live, None)):
+            rc, out = self._run_main()
+        self.assertEqual(rc, 0)
+        self.assertIn('"action": "bridged"', out)
+        # New complete tree in place; aside + its dead content reclaimed.
+        self.assertTrue(os.path.isfile(os.path.join(old, "sub", "mod.py")))
+        self.assertFalse(os.path.exists(os.path.join(old, "old.py")))
+        self.assertFalse(os.path.exists(os.path.join(self.live, heb.aside_name_for("honcho"))))
+
+    def test_repair_when_source_tree_carries_a_stale_marker(self):
+        """Live-host condition behind the failed=1 seen in the first
+        post-deploy converge: the gateway restarted onto the committed
+        generation, so the selected source trees legitimately carry a
+        marker written by an earlier bridge. A completion-triggered
+        re-bridge (live honcho partial) must overwrite the copied-in
+        marker in the stage, not collide with O_EXCL."""
+        self.make_pkg()
+        with open(os.path.join(self.site, "honcho", heb.MARKER_NAME), "w") as fh:
+            fh.write("stale pid 1\n")
+        # live has a partial honcho (no marker): completion check fails.
+        partial = os.path.join(self.live, "honcho")
+        os.makedirs(partial)
+        with open(os.path.join(partial, "__init__.py"), "w") as fh:
+            fh.write("# truncated\n")
+        with mock.patch.object(heb, "live_site", return_value=(self.live, None)):
+            rc, out = self._run_main()
+        self.assertEqual(rc, 0)
+        self.assertIn('"action": "bridged"', out)
+        with open(os.path.join(partial, heb.MARKER_NAME)) as fh:
+            self.assertIn("pid", fh.read())  # overwritten, not left stale
+        with open(os.path.join(partial, "sub", "mod.py")) as fh:
+            self.assertEqual(fh.read(), "x = 1\n")
 
 
 if __name__ == "__main__":

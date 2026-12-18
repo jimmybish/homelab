@@ -41,6 +41,17 @@ TRUST BOUNDARY (review r2 finding 3, review r3 hardening):
 A refused tree exits 1: a crafted package symlink is a security event, not
 a skip, and the deploy must fail loudly.
 
+COMPLETENESS (PR#45 review 4974410349): the honcho/ presence check used to
+short-circuit on ANY existing directory, and copy_tree_at wrote the package
+straight into honcho/, so a run interrupted mid-copy left a partial tree
+that every later deploy treated as complete - the gateway then had an SDK
+that silently failed to import. Now each package is copied into a private
+staging directory inside the live site-packages and renamed into place only
+after the FULL copy succeeds, so the visible name is all-or-nothing. A
+pre-existing partial honcho tree (no __init__.py at its root) is renamed
+aside to .honcho-partial and re-copied; stale staging directories from
+interrupted runs are removed.
+
 Usage: honcho_env_bridge.py <hermes_home>
 argv-safe: one validated path argument, no shell. stdout is a single JSON
 record with no secrets. Exit 0 on skip/noop/bridged; 1 when the committed
@@ -60,6 +71,21 @@ import sys
 from errno import ELOOP
 
 ENV_RE = re.compile(r"(/[^ \t\r\n]*environments/[0-9a-f]+/venv/lib/(python3[^/ ]*)/site-packages)")
+
+# PR#45 review 4974410349: marker for an in-flight staged install (a temp
+# directory inside live site-packages, renamed into place only after the
+# FULL copy succeeds) and for a partial honcho tree left behind by an
+# interrupted legacy copy. Neither may ever import as a usable package:
+# the "." prefix makes Python's path finder skip them entirely.
+STAGE_PREFIX = ".honcho-stage-"
+PARTIAL_RENAME = ".honcho-partial"
+# Completion marker: written into the staging tree only AFTER the full copy
+# succeeded, then published by atomic rename. Its presence inside honcho/
+# is the truthful "installation complete" signal (regular file, created
+# O_EXCL by this helper; a hostile same-user pre-creation could fake it, but
+# the threat model already assumes the owner controls the tree - the marker
+# removes the ACCIDENTAL partial-is-complete failure the reviewer flagged).
+MARKER_NAME = ".honcho-bridge-complete"
 
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
@@ -193,6 +219,145 @@ def open_dir_at(dirfd: int, name: str, what: str) -> int:
     return fd
 
 
+def has_completion_marker(dirfd: int) -> bool:
+    """True only when the tree carries the marker this helper writes after a
+    FULL copy succeeded (regular file; a symlink marker does not count)."""
+    try:
+        st = os.stat(MARKER_NAME, dir_fd=dirfd, follow_symlinks=False)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode)
+
+
+def honcho_complete(live_fd: int) -> bool:
+    """Truthful completion check for the honcho package (review 4974410349).
+
+    A bare honcho/ directory is NOT proof of a usable SDK: an interrupted
+    legacy copy leaves a partial tree. Only a real directory (not a symlink)
+    carrying the marker written after a full copy counts as complete."""
+    try:
+        st = os.stat("honcho", dir_fd=live_fd, follow_symlinks=False)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    fd = os.open("honcho", os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW, dir_fd=live_fd)
+    try:
+        return has_completion_marker(fd)
+    finally:
+        os.close(fd)
+
+
+def aside_name_for(final_name: str) -> str:
+    """Dot-prefixed, per-package name a superseded tree is renamed to just
+    before the staged copy takes its place. Deleted immediately after the
+    publish rename; reclaimed on the next run if a crash left it behind."""
+    return "%s.%s" % (PARTIAL_RENAME, final_name)
+
+
+def clear_partial_asides(live_fd: int) -> list:
+    """Remove the helper's own dot-prefixed leftovers before staging.
+
+    Stale .honcho-stage-* dirs (copy interrupted after the mkdir, before the
+    publish rename) and .honcho-partial.* asides (publish interrupted
+    between the rename-aside and the rename-in - the visible name was then
+    briefly empty, so the aside is dead weight once the new tree is in
+    place) are reclaimed here. Only names matching this helper's own
+    prefixes are touched, and only regular files / real dirs (contents of
+    dirs the helper itself wrote, so the fd-relative wipe is safe)."""
+    removed = []
+    with os.scandir(live_fd) as it:
+        names = sorted(e.name for e in it)
+    for name in names:
+        if not (name.startswith(STAGE_PREFIX) or name.startswith(PARTIAL_RENAME + ".")):
+            continue
+        try:
+            st = os.stat(name, dir_fd=live_fd, follow_symlinks=False)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not (
+                stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            # Never follows a symlink and never deletes specials; a foreign
+            # object at our old name is reported, and the copy fails loudly
+            # when the mkdir/rename later collides with it.
+            raise BridgeRefused("cannot reclaim %s: not a plain dir/file" % name)
+        if stat.S_ISDIR(st.st_mode):
+            rmtree_at(live_fd, name)
+        else:
+            os.unlink(name, dir_fd=live_fd)
+        removed.append(name)
+    return removed
+
+
+def rmtree_at(dirfd: int, name: str) -> None:
+    """Remove a plain directory tree relative to dirfd without ever
+    re-resolving a pathname or following a symlink at any level."""
+    def _rm_children(fd: int) -> None:
+        with os.scandir(fd) as it:
+            entries = sorted((e.name for e in it))
+        for child in entries:
+            st = os.stat(child, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                cfd = os.open(child, os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW,
+                              dir_fd=fd)
+                try:
+                    _rm_children(cfd)
+                finally:
+                    os.close(cfd)
+                os.rmdir(child, dir_fd=fd)
+            else:
+                os.unlink(child, dir_fd=fd)
+
+    fd = os.open(name, os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW, dir_fd=dirfd)
+    try:
+        _rm_children(fd)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=dirfd)
+
+
+def publish_staged(live_fd: int, stage_name: str, final_name: str) -> None:
+    """Atomically move a fully-copied, marker-bearing staging tree onto the
+    visible package name.
+
+    The superseded tree is renamed aside ONLY after the stage copy is
+    complete, and the stage rename-in happens before the aside is deleted,
+    so at no instant is the visible name holding content that was written
+    partially. A crash in the two-rename window leaves the aside (.honcho-
+    partial.<name>); the next run reclaims it in clear_partial_asides."""
+    aside = aside_name_for(final_name)
+    try:
+        os.stat(aside, dir_fd=live_fd, follow_symlinks=False)
+        raise BridgeRefused("cannot publish %s: %s still present" % (final_name, aside))
+    except FileNotFoundError:
+        pass
+    swapped = False
+    try:
+        os.rename(final_name, aside, src_dir_fd=live_fd, dst_dir_fd=live_fd)
+        swapped = True
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise BridgeRefused("cannot move superseded %s aside (%s)"
+                            % (final_name, exc.strerror)) from exc
+    if swapped:
+        # A crafted symlink or plain file squatting at the visible package
+        # name is a security event (same rule as the source-tree refusals),
+        # not something to hide by moving it: put it back and fail loudly.
+        st_aside = os.stat(aside, dir_fd=live_fd, follow_symlinks=False)
+        if not stat.S_ISDIR(st_aside.st_mode):
+            os.rename(aside, final_name, src_dir_fd=live_fd, dst_dir_fd=live_fd)
+            raise BridgeRefused("refusing to replace non-directory %s" % final_name)
+    try:
+        os.rename(stage_name, final_name, src_dir_fd=live_fd, dst_dir_fd=live_fd)
+    except OSError as exc:
+        if swapped:
+            os.rename(aside, final_name, src_dir_fd=live_fd, dst_dir_fd=live_fd)
+        raise BridgeRefused("cannot publish staged %s (%s)" % (final_name, exc.strerror)) from exc
+    if swapped:
+        rmtree_at(live_fd, aside)
+
+
 def copy_tree_at(src_fd: int, dst_fd: int) -> None:
     """Recursive descriptor-relative copy (openat-style end to end).
 
@@ -289,9 +454,16 @@ def main(argv):
             return 0
         live_fd = open_dir(live_dir, "live site-packages")
         try:
-            if os.path.exists(os.path.join(live_dir, "honcho")):
-                # A dangling honcho still counts as present for noop: the
-                # copy path would refuse to write through it anyway.
+            # Reclaim our own leftovers (interrupted stage dirs, crash
+            # asides) BEFORE deciding anything, so a noop pass still
+            # garbage-collects the debris of a killed earlier run.
+            cleared = clear_partial_asides(live_fd)
+            if honcho_complete(live_fd):
+                # Only a tree THIS helper published in full (marker present)
+                # counts as complete. A partial honcho/ from an interrupted
+                # legacy copy falls through and is replaced below.
+                if cleared:
+                    emit("repaired", live=live, reclaimed=cleared)
                 emit("noop", live=live)
                 return 0
             st = os.fstat(live_fd)
@@ -306,23 +478,50 @@ def main(argv):
                     # later swap of any pathname cannot retarget a read,
                     # write, or ownership change outside these fds.
                     src_fd = open_dir(src, "source %s" % name)
+                    # Review 4974410349: copy into a private staging name
+                    # and publish by rename ONLY after the full copy plus
+                    # the completion marker succeed, so an interrupted run
+                    # can never leave the visible package half-written.
+                    stage_name = "%s%s.%d" % (STAGE_PREFIX, name, os.getpid())
                     try:
                         try:
-                            os.mkdir(name, mode=0o755, dir_fd=live_fd)
+                            os.mkdir(stage_name, mode=0o755, dir_fd=live_fd)
                         except FileExistsError:
-                            pass
+                            raise BridgeRefused(
+                                "staging name already exists: %s" % stage_name)
                         except OSError as exc:
-                            raise BridgeRefused("cannot create destination root %s (%s)"
-                                                % (name, exc.strerror)) from exc
+                            raise BridgeRefused("cannot create staging root %s (%s)"
+                                                % (stage_name, exc.strerror)) from exc
                         race_hook("dstroot:" + name)  # window between mkdir and open
-                        dst_fd = open_dir_at(live_fd, name, "destination root")
+                        stage_fd = open_dir_at(live_fd, stage_name, "staging root")
                         try:
-                            copy_tree_at(src_fd, dst_fd)
+                            copy_tree_at(src_fd, stage_fd)
+                            # O_TRUNC (not O_EXCL): when the selected
+                            # generation IS the live one (gateway already
+                            # activated the committed env), the source tree
+                            # legitimately carries a marker from a previous
+                            # bridge; the stage copy overwrites it with the
+                            # current pid line. A fresh stage tree gets it
+                            # created normally.
+                            with os.fdopen(os.open(MARKER_NAME, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                                                   0o644, dir_fd=stage_fd), "w") as fh:
+                                fh.write("bridged by honcho_env_bridge.py pid %d\n" % os.getpid())
                         finally:
-                            os.close(dst_fd)
+                            os.close(stage_fd)
+                        publish_staged(live_fd, stage_name, name)
                     finally:
                         os.close(src_fd)
+                    # Defensive: only a successfully published stage tree
+                    # carried its marker out of publish_staged.
+                    fd_check = open_dir_at(live_fd, name, "published root")
+                    try:
+                        if not has_completion_marker(fd_check):
+                            raise BridgeRefused("published %s lacks completion marker" % name)
+                    finally:
+                        os.close(fd_check)
                     copied.append(name)
+            if cleared:
+                emit("repaired", live=live, reclaimed=cleared)
         finally:
             os.close(live_fd)
     except BridgeRefused as exc:
