@@ -1,0 +1,50 @@
+[Unit]
+# DOCKER-USER enforcement for the Honcho published API port (PR#45 review
+# finding 4974410447). Converges the service-scoped pre-Docker forwarding
+# filter after the Docker daemon (re)builds its own chains -- the documented
+# mitigation for user DOCKER-USER rules lost across daemon restart/upgrade
+# (https://docs.docker.com/engine/network/packet-filtering-firewalls/).
+#
+# The kanban-ui precedent (PR#13 round-8 finding 4354363965) applies
+# verbatim: Requires=/PartOf= only propagate stop/deactivation DOWN to us;
+# systemd never activates a dependent back up when the required unit is
+# (re)started. The activation edge is a REVERSE dependency declared on the
+# Docker side: docker.service.d/60-honcho-docker-user.conf installs
+# Wants=honcho-docker-user.service, so every docker start/restart queues
+# this oneshot; After=docker.service below orders it behind the daemon --
+# exactly when DOCKER-USER gets rebuilt.
+# Managed by Ansible (roles/honcho); do not edit on the host.
+Description=Converge DOCKER-USER honcho pre-Docker forwarding filter
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The enforce script is idempotent and touch-free when the exact managed
+# ruleset is already live (see files/docker_user_enforce.sh).
+Environment=HONCHO_CONTAINER=honcho-api
+Environment=HONCHO_PORT={{ honcho_port }}
+Environment=HONCHO_HOST_IP={{ honcho_bind_address }}
+# Multi-peer DOCKER-USER contract (PR#45): boot-time convergence and drift
+# checks must accept the llm-shim and kanban-ui jump/guard/prelock shapes
+# ahead of this service's jump (disjoint tuples, inert for the honcho
+# port). Both peers bind the host primary IPv4 on this co-hosted trio.
+Environment=HONCHO_PEER_HOST_IP={{ ansible_default_ipv4.address }}
+Environment=HONCHO_PEERS={{ honcho_docker_user_peers }}
+{% if honcho_docker_user_allow_lan | default(true) %}
+Environment=HONCHO_ALLOW_LIST={{ honcho_ufw_sources | join(';') }}
+{% endif %}
+ExecStart={{ honcho_fw_script_path }}
+# The script resolves the container address exactly ONCE for its log line
+# and never waits on it (PR#40 finding 4908217096, mirrored from
+# roles/llm_shim); the host-tuple ruleset installs immediately even if the
+# container is still absent (PR#40 finding 4906770948 -- RemainAfterExit
+# means a late container start would never rerun this unit). It serialises
+# against Docker's concurrent rule writes (iptables -w 30);
+# TimeoutStartSec keeps headroom for that wait.
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

@@ -164,6 +164,32 @@ honcho_ufw_sources:
   - "{{ honcho_ufw_source_cidr_secret }}"
 honcho_ufw_allow_anywhere: false
 
+# DOCKER-USER enforcement (PR#45 finding 4974410447): UFW INPUT rules do
+# NOT gate Docker's published bridge port (DNAT -> FORWARD bypasses INPUT),
+# so a service-scoped DOCKER-USER chain is the real restriction on :8000.
+# The allow set is in-lo (host probes), 172.16.0.0/12 (Docker-internal
+# hairpin sources), and, when enabled, the same vaulted LAN CIDRs the UFW
+# rule pins (one posture, two enforcement points). Everything else is
+# DROP'd before Docker's blanket ACCEPT. Mirrors roles/llm_shim (PR#40)
+# with the honcho-local multi-peer variant documented in
+# files/docker_user_enforce.sh.
+honcho_docker_user_allow_lan: true
+honcho_fw_script_path: /usr/local/sbin/honcho-docker-user-enforce.sh
+# Multi-peer DOCKER-USER contract: hermes co-hosts three enforced published
+# tuples (kanban-ui :9470, llm-shim :4000, honcho :8000). Format is
+# semicolon-separated "prefix,chain,ports" (ports plus-separated; systemd
+# Environment= cannot carry spaces). The two siblings keep their reviewed
+# single-peer scripts untouched; honcho's converger accepts the pair and
+# never inserts ahead of their jumps (see the script header).
+honcho_docker_user_peers: "llm-shim,DOCKER-USER-LLMSHIM,4000;kanban-ui,DOCKER-USER-KANBAN,9470"
+# Teardown switch (llm_shim/kanban_ui precedent):
+#   ansible-playbook -i inventory.yaml deploy_honcho.yaml -e honcho_state=absent --tags honcho_firewall
+# removes jump+guard+prelock+chain+unit+drop-in+script. It gates only the
+# (tagged) firewall tasks; the deploy tasks are not state-gated, so the
+# absent path is deliberately tag-scoped -- a full untagged run with
+# state=absent would still converge the containers.
+honcho_state: present
+
 # --- Vaulted secrets -------------------------------------------------------
 # Minted 2026-11-11 (dev A card t_b0564bec) with:
 #   ansible-vault encrypt_string --vault-password-file ~/ansible_key \
