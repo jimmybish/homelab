@@ -1,0 +1,8 @@
+---
+- name: Start mcp_opnsense
+  become: false
+  community.docker.docker_compose_v2:
+    project_src: "{{ mcp_opnsense_folder }}"
+    state: restarted
+    remove_orphans: true
+    build: always

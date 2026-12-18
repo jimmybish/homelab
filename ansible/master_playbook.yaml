@@ -114,6 +114,9 @@
 - name: Deploy MCP Radarr
   ansible.builtin.import_playbook: deploy_mcp_radarr.yaml
 
+- name: Deploy MCP OPNsense
+  ansible.builtin.import_playbook: deploy_mcp_opnsense.yaml
+
 - name: Deploy LLM Shim
   ansible.builtin.import_playbook: deploy_llm_shim.yaml
 

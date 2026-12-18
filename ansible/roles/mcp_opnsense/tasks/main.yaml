@@ -1,0 +1,123 @@
+---
+# 0. Secret Validation
+- name: Require vaulted MCP OPNsense secrets
+  ansible.builtin.assert:
+    that:
+      - mcp_opnsense_api_key | default('') | trim | length > 0
+      - mcp_opnsense_api_secret | default('') | trim | length > 0
+      - mcp_opnsense_auth_token | default('') | trim | length > 0
+    fail_msg: >-
+      Missing vaulted secret(s) in group_vars/all/vars.yaml:
+      mcp_opnsense_api_key, mcp_opnsense_api_secret, mcp_opnsense_auth_token.
+    success_msg: "All mcp-opnsense secrets are present."
+  no_log: true
+
+# 1. Docker Prerequisites
+- name: Ensure docker-compose is installed
+  ansible.builtin.package:
+    name: docker-compose
+    state: present
+
+- name: Ensure Docker service is running
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+# 2. Directory Setup
+- name: Setup mcp-opnsense service directory
+  ansible.builtin.file:
+    path: "{{ mcp_opnsense_folder }}"
+    state: directory
+    mode: '0755'
+    owner: "{{ docker_user }}"
+    group: "{{ docker_user }}"
+
+- name: Setup mcp-opnsense build context directory
+  ansible.builtin.file:
+    path: "{{ mcp_opnsense_folder }}/build"
+    state: directory
+    mode: '0755'
+    owner: "{{ docker_user }}"
+    group: "{{ docker_user }}"
+
+# 3. Firewall Hygiene — mcp-opnsense binds strictly to 127.0.0.1 (loopback-only);
+# ensure no stray Anywhere UFW rule exists for port 8854.
+- name: Ensure no Anywhere IPv4 UFW rule exists for mcp-opnsense port
+  community.general.ufw:
+    rule: allow
+    from_ip: 0.0.0.0/0
+    port: "{{ mcp_opnsense_port }}"
+    proto: tcp
+    delete: true
+  when:
+    - ansible_os_family == "Debian"
+    - not ansible_check_mode
+
+- name: Ensure no Anywhere IPv6 UFW rule exists for mcp-opnsense port
+  community.general.ufw:
+    rule: allow
+    from_ip: "::/0"
+    port: "{{ mcp_opnsense_port }}"
+    proto: tcp
+    delete: true
+  when:
+    - ansible_os_family == "Debian"
+    - not ansible_check_mode
+
+# 4. Sync build context and deploy (isolated from hermes-gateway.service)
+- name: Copy MCP server source to build context
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ mcp_opnsense_folder }}/build/{{ item | basename }}"
+    mode: '0644'
+    owner: "{{ docker_user }}"
+    group: "{{ docker_user }}"
+  loop:
+    - "{{ playbook_dir }}/../mcp-server-opnsense/server.py"
+    - "{{ playbook_dir }}/../mcp-server-opnsense/requirements.txt"
+    - "{{ playbook_dir }}/../mcp-server-opnsense/Dockerfile"
+  notify:
+    - Start mcp_opnsense
+
+- name: Deploy mcp-opnsense docker-compose
+  ansible.builtin.template:
+    src: "templates/docker_compose.yaml.j2"
+    dest: "{{ mcp_opnsense_folder }}/docker-compose.yaml"
+    mode: '0640'
+    owner: "{{ docker_user }}"
+    group: "{{ docker_user }}"
+    force: true
+  no_log: true
+  diff: false
+  notify:
+    - Start mcp_opnsense
+
+- name: Build and run mcp-opnsense
+  become: false
+  community.docker.docker_compose_v2:
+    project_src: "{{ mcp_opnsense_folder }}"
+    state: present
+    build: always
+    remove_orphans: true
+
+# 5. Health Check (verify listening strictly on 127.0.0.1:8854)
+- name: Wait for mcp-opnsense to start
+  ansible.builtin.pause:
+    seconds: 5
+
+- name: Check listening TCP ports
+  community.general.listen_ports_facts:
+
+- name: Assert mcp-opnsense port is listening strictly on loopback
+  vars:
+    _opnsense_listeners: >-
+      {{ ansible_facts.tcp_listen | selectattr('port', 'equalto', mcp_opnsense_port | int) | list }}
+  ansible.builtin.assert:
+    that:
+      - _opnsense_listeners | length > 0
+      - (_opnsense_listeners | map(attribute='address') | unique | list) == [mcp_opnsense_bind_host]
+    fail_msg: >-
+      mcp-opnsense port {{ mcp_opnsense_port }} is not listening exclusively on {{ mcp_opnsense_bind_host }}
+      (found: {{ _opnsense_listeners | map(attribute='address') | list }})!
+    success_msg: "mcp-opnsense is listening exclusively on {{ mcp_opnsense_bind_host }}:{{ mcp_opnsense_port }}."

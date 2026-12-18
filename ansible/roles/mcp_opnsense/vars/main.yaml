@@ -1,0 +1,29 @@
+---
+# Research Notes - MCP OPNsense
+# Custom Python MCP server wrapping OPNsense 26.7 REST API
+# Docs: https://docs.opnsense.org/development/api.html
+# Auth: HTTP Basic (API key + secret) upstream; fail-closed Bearer token inbound (vaulted in group_vars/all/vars.yaml)
+# Scope: Dnsmasq DNS/DHCP (RW), Unbound DNS overrides/aliases (RW), Firewall filter rules (WAN/floating RO,
+#        inter-VLAN RW), Firewall NAT/Aliases (RO), Interfaces/Firmware (RO), Diagnostics (all read + safe active probes).
+# Network: Co-located on hermes and bound strictly to 127.0.0.1:8854 (loopback-only; zero LAN/UFW exposure).
+# Last Updated: 2026-12-17
+
+mcp_opnsense_version: "latest"
+
+# Loopback-only bind (next sequential MCP port after tracearr=8850, sonarr=8851, radarr=8852, omada=8853)
+mcp_opnsense_bind_host: "127.0.0.1"
+mcp_opnsense_port: 8854
+
+# OPNsense router API connection
+mcp_opnsense_api_base_url: "https://192.168.0.1"
+mcp_opnsense_verify_ssl: "false"
+mcp_opnsense_writable_interfaces: "lan,opt1,opt2,opt3,opt4"
+
+# Volume paths — stateless service, just needs compose + build context
+mcp_opnsense_folder: "{{ docker_storage_folder }}/mcp-opnsense"
+
+# Feature flags — no web UI, no DNS, no proxy, no homepage
+mcp_opnsense_configure_dns: false
+mcp_opnsense_is_proxied: false
+mcp_opnsense_configure_proxy: false
+mcp_opnsense_configure_homepage: false

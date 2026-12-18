@@ -216,6 +216,11 @@ hermes_host:
   hosts:
     hermes:
 
+# MCP OPNsense (co-located on hermes, loopback-only 127.0.0.1:8854)
+mcp_opnsense_host:
+  hosts:
+    hermes:
+
 # Tracearr
 tracearr_host:
   hosts:
