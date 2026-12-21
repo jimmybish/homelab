@@ -48,6 +48,22 @@ ubuntu:
     plex-lxc:
     proxy:
 
+# Match both VMID and inventory name, independent of node placement.
+# Add new Ubuntu VMs to both groups. Run os_setup.yaml then deploy_proxmox.yaml
+# with --tags qemu_guest_agent. After a full VM stop/start, rerun to verify ping.
+ubuntu_qemu_guests:
+  hosts:
+    omada-sdn:
+      proxmox_vmid: 100
+    docker-1:
+      proxmox_vmid: 102
+    docker-2:
+      proxmox_vmid: 103
+    proxy:
+      proxmox_vmid: 104
+    hermes:
+      proxmox_vmid: 1000
+
 # Single scope for cAdvisor Compose deployment and Prometheus scraping.
 # Non-LXC Docker hosts; Nova added by approved scope unification, 2026-11-11.
 cadvisor_hosts:

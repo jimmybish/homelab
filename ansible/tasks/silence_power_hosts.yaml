@@ -1,0 +1,57 @@
+---
+# Alertmanager ANDs matchers, so Prometheus and Loki need separate silences.
+- name: Require active Grafana silences before powering down
+  delegate_to: localhost
+  become: false
+  vars:
+    silence_api: "{{ internal_grafana_url }}/api/alertmanager/grafana/api/v2"
+  module_defaults:
+    ansible.builtin.uri:
+      headers:
+        Authorization: "Bearer {{ grafana_api_token }}"
+      validate_certs: false
+      unredirected_headers: [Authorization]
+  block:
+    - name: Create 24-hour maintenance silences for the selected hosts
+      ansible.builtin.uri:
+        url: "{{ silence_api }}/silences"
+        method: POST
+        status_code: [200, 202]
+        body_format: json
+        body:
+          createdBy: ansible
+          comment: "ansible:host-power:{{ item.0 }}"
+          startsAt: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+          endsAt: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime((now().timestamp() | int) + 86400, utc=true) }}"
+          matchers:
+            - name: "{{ item.1 }}"
+              isEqual: true
+              isRegex: "{{ item.1 == 'instance' }}"
+              value: "{{ '^' ~ (item.0 | regex_escape) ~ '([.]' ~ (internal_domain | regex_escape) ~ ')?(:[0-9]+)?$' if item.1 == 'instance' else item.0 }}"
+      loop: "{{ power_hosts | product(['instance', 'host']) | list }}"
+      register: power_silences
+      no_log: true
+
+    - name: Confirm Grafana reports active coverage for each host and label
+      ansible.builtin.uri:
+        url: "{{ silence_api }}/silence/{{ item.json.silenceID }}"
+      loop: "{{ power_silences.results }}"
+      loop_control:
+        label: "{{ item.item | join(' / ') }}"
+      register: power_coverage
+      until: power_coverage.json.status.state | default('') == 'active'
+      retries: 4
+      delay: 2
+      no_log: true
+  rescue:
+    - name: Roll back only silences created by this failed preflight
+      ansible.builtin.uri:
+        url: "{{ silence_api }}/silence/{{ item.json.silenceID }}"
+        method: DELETE
+        status_code: [200, 202]
+      loop: "{{ power_silences.results | default([]) | selectattr('json.silenceID', 'defined') | list }}"
+      no_log: true
+
+    - name: Abort before shutdown
+      ansible.builtin.fail:
+        msg: "Grafana did not confirm active host silences for {{ power_hosts | join(', ') }}. Shutdown cancelled."

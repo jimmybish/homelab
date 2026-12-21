@@ -1,0 +1,68 @@
+---
+- name: Verify VM identity and exclude templates
+  ansible.builtin.assert:
+    that:
+      - proxmox_vm.vmid | int == hostvars[proxmox_vm.name].proxmox_vmid | int
+      - not (proxmox_vm.template | default(false) | bool)
+
+- name: Read desired VM configuration including pending options
+  ansible.builtin.command: pvesh get /nodes/localhost/qemu/{{ proxmox_vm.vmid }}/config --output-format json
+  register: proxmox_vm_config
+  changed_when: false
+  check_mode: false
+
+- name: Confirm the configuration still belongs to the selected VM
+  ansible.builtin.assert:
+    that:
+      - (proxmox_vm_config.stdout | from_json).name == proxmox_vm.name
+      - not ((proxmox_vm_config.stdout | from_json).template | default(false) | bool)
+
+- name: Configure guest agent without changing other agent options
+  vars:
+    config: "{{ proxmox_vm_config.stdout | from_json }}"
+    agent: "{{ config.agent | default('0') | string }}"
+  when: agent is not search('(^|,)(enabled=)?1(,|$)')
+  block:
+    - name: Preview guest agent enablement
+      ansible.builtin.debug:
+        msg: "Would enable the guest agent on {{ proxmox_vm.name }}"
+      changed_when: true
+      when: ansible_check_mode
+
+    - name: Enable guest agent
+      ansible.builtin.command:
+        argv:
+          - pvesh
+          - set
+          - /nodes/localhost/qemu/{{ proxmox_vm.vmid }}/config
+          - --digest
+          - "{{ config.digest }}"
+          - --agent
+          - "{{ (['enabled=1'] + (agent.split(',') | reject('match', '^(enabled=)?0$') | list)) | join(',') }}"
+      changed_when: true
+      when: not ansible_check_mode
+
+- name: Read active VM configuration
+  ansible.builtin.command: pvesh get /nodes/localhost/qemu/{{ proxmox_vm.vmid }}/config --current 1 --output-format json
+  register: proxmox_active_config
+  changed_when: false
+  check_mode: false
+
+- name: Check guest agent response on running VMs with active channels
+  ansible.builtin.command: qm agent {{ proxmox_vm.vmid }} ping
+  changed_when: false
+  register: proxmox_agent_ping
+  retries: 3
+  delay: 3
+  until: proxmox_agent_ping.rc == 0
+  when:
+    - not ansible_check_mode
+    - proxmox_vm.status == 'running'
+    - (proxmox_active_config.stdout | from_json).agent | default('0') | string is search('(^|,)(enabled=)?1(,|$)')
+
+- name: Report deferred guest agent verification
+  ansible.builtin.debug:
+    msg: "{{ proxmox_vm.name }} requires a full stop/start before agent verification."
+  when:
+    - not ansible_check_mode
+    - proxmox_agent_ping is skipped

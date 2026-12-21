@@ -1,0 +1,52 @@
+---
+- name: Restore notifications for started hosts
+  delegate_to: localhost
+  become: false
+  vars:
+    silence_api: "{{ internal_grafana_url }}/api/alertmanager/grafana/api/v2"
+  module_defaults:
+    ansible.builtin.uri:
+      headers:
+        Authorization: "Bearer {{ grafana_api_token }}"
+      validate_certs: false
+      unredirected_headers: [Authorization]
+  block:
+    - name: Wait for Grafana and find silences from previous shutdown runs
+      ansible.builtin.uri:
+        url: "{{ silence_api }}/silences"
+      register: power_silence_list
+      until: power_silence_list.status == 200 and power_silence_list.json is defined
+      retries: 30
+      delay: 5
+      no_log: true
+
+    - name: Remove only Ansible power silences belonging to these hosts
+      ansible.builtin.uri:
+        url: "{{ silence_api }}/silence/{{ item.id }}"
+        method: DELETE
+        status_code: [200, 202]
+      loop: >-
+        {{ power_silence_list.json
+           | selectattr('createdBy', 'equalto', 'ansible')
+           | selectattr('comment', 'in', power_hosts | map('regex_replace', '^', 'ansible:host-power:') | list)
+           | rejectattr('status.state', 'equalto', 'expired') | list }}
+      loop_control:
+        label: "{{ item.comment }}"
+      register: removed_power_silences
+      no_log: true
+
+    - name: Confirm Grafana expired the selected silences
+      ansible.builtin.uri:
+        url: "{{ silence_api }}/silence/{{ item.item.id }}"
+      loop: "{{ removed_power_silences.results }}"
+      register: power_expiry
+      until: power_expiry.json.status.state | default('') == 'expired'
+      retries: 4
+      delay: 2
+      no_log: true
+  rescue:
+    - name: Report failed notification restoration
+      ansible.builtin.fail:
+        msg: >-
+          Could not confirm notification restoration for {{ power_hosts | join(', ') }}.
+          Check Grafana for ansible:host-power: silences or rerun startup after Grafana recovers.
