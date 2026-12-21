@@ -1,0 +1,29 @@
+---
+- name: Verify maintenance coverage before cycling the VM
+  ansible.builtin.include_tasks: silence_power_hosts.yaml
+  vars:
+    power_hosts: "{{ [vm_name] }}"
+  when: not ansible_check_mode
+
+- name: Stop and start the current VM
+  ansible.builtin.include_tasks: set_vm_power_state.yaml
+  vars:
+    vm_cycling: true
+  loop:
+    - stopped
+    - running
+  loop_control:
+    loop_var: vm_power_state
+
+- name: "Wait for Ansible connectivity to {{ vm_name }}"
+  ansible.builtin.wait_for_connection:
+    timeout: 300
+    sleep: 5
+  delegate_to: "{{ vm_name }}"
+  when: not ansible_check_mode
+
+- name: Restore notifications after the guest reconnects
+  ansible.builtin.include_tasks: unsilence_power_hosts.yaml
+  vars:
+    power_hosts: "{{ [vm_name] }}"
+  when: not ansible_check_mode

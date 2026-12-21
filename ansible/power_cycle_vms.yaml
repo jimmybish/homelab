@@ -1,0 +1,19 @@
+---
+- name: Power cycle running Proxmox VMs one at a time
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Require target names before cycling
+      ansible.builtin.import_tasks: tasks/validate_vm_targets.yaml
+      vars:
+        vm_power_action: cycle
+
+    - name: Cycle and reconnect before advancing
+      ansible.builtin.include_tasks: tasks/power_cycle_vm.yaml
+      loop: "{{ vm_targets }}"
+      loop_control:
+        loop_var: vm_name
+  vars_prompt:
+    - name: target_hosts
+      prompt: Running VM names to power cycle (comma-separated)
+      private: false
