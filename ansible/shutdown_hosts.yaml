@@ -1,37 +1,50 @@
 ---
-# Example:
-# ansible-playbook shutdown_hosts.yaml -i inventory.yaml --extra-vars "target=[hostname]"
-
-# Include every inventory host (`localhost, all`) so ANY --limit value still
-# matches this play (a narrower pattern is dropped when the limit selects a
-# host outside it, which skipped the prompt/add_host and the silence during
-# limited runs). run_once on the silence include keeps exactly one silence.
-# No play-level become: add_host runs on the controller and the silence
-# include delegates to localhost with become: false, so limited runs against
-# hosts without ansible sudo cannot die on privilege escalation first.
-- name: Initialise
+- name: Shut down selected inventory hosts
   hosts: localhost, all
+  strategy: linear
   gather_facts: false
+  any_errors_fatal: true
   vars_prompt:
     - name: target_hosts
       prompt: Please enter a comma-separated list of hosts
       private: true
 
   tasks:
-    - name: Get hosts
-      ansible.builtin.add_host:
-        name: "{{ item }}"
-        groups: hosts_list
-      with_items: "{{ target_hosts.split(',') }}"
-
-    - name: Silence Grafana alerts before shutdown
-      ansible.builtin.include_tasks: tasks/grafana_create_silence.yaml
+    # Orchestrate once even when --limit excludes localhost.
+    - name: Validate targets and shut down managed VMs before other hosts
+      run_once: true  # noqa: run-once[task] - linear strategy above
       vars:
-        grafana_silence_comment: "Host shutdown — {{ target_hosts }}"
-      run_once: true
+        vm_power_action: shutdown
+      block:
+        - name: Prepare selected hosts and verify VM identities
+          ansible.builtin.import_tasks: tasks/validate_vm_targets.yaml
 
-- name: Stop containers
-  hosts: hosts_list
-  tasks:
-    - name: Shutdown host
+        - name: Silence Grafana alerts before shutdown
+          ansible.builtin.include_tasks: tasks/silence_power_hosts.yaml
+          vars:
+            power_hosts: "{{ selected_hosts }}"
+          when: not ansible_check_mode
+
+        - name: Shut down managed VMs via Proxmox
+          ansible.builtin.include_tasks: tasks/set_vm_power_state.yaml
+          vars:
+            vm_power_state: stopped
+          loop: "{{ vm_targets }}"
+          loop_control:
+            loop_var: vm_name
+
+    - name: Preview SSH shutdown
+      ansible.builtin.debug:
+        msg: "Would shut down via SSH: {{ inventory_hostname }}"
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - inventory_hostname in selected_hosts
+        - inventory_hostname not in groups['ubuntu_qemu_guests']
+
+    - name: Shut down other selected hosts via SSH
       community.general.shutdown:
+      when:
+        - not ansible_check_mode
+        - inventory_hostname in selected_hosts
+        - inventory_hostname not in groups['ubuntu_qemu_guests']

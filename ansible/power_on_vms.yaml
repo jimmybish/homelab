@@ -1,0 +1,27 @@
+---
+- name: Start selected Proxmox VMs
+  hosts: localhost
+  gather_facts: false
+  vars_prompt:
+    - name: target_hosts
+      prompt: VM names to start (comma-separated)
+      private: false
+  tasks:
+    - name: Validate selected VMs
+      ansible.builtin.import_tasks: tasks/validate_vm_targets.yaml
+      vars:
+        vm_power_action: start
+
+    - name: Start managed VMs
+      ansible.builtin.include_tasks: tasks/set_vm_power_state.yaml
+      vars:
+        vm_power_state: running
+      loop: "{{ vm_targets }}"
+      loop_control:
+        loop_var: vm_name
+
+    - name: Restore notifications after all requested VMs are running
+      ansible.builtin.include_tasks: tasks/unsilence_power_hosts.yaml
+      vars:
+        power_hosts: "{{ vm_targets }}"
+      when: not ansible_check_mode

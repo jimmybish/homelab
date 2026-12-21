@@ -28,6 +28,41 @@
     - ansible_os_family == "Debian"
     - os_configure_dpkg_audit.stdout | trim | length > 0
 
+- name: Configure QEMU guest agent on Ubuntu VMs
+  when:
+    - ansible_facts.distribution == 'Ubuntu'
+    - ansible_facts.virtualization_type == 'kvm'
+    - ansible_facts.virtualization_role == 'guest'
+  tags: qemu_guest_agent
+  block:
+    - name: Check for the QEMU guest agent channel
+      ansible.builtin.stat:
+        path: /dev/virtio-ports/org.qemu.guest_agent.0
+        follow: true
+      register: os_configure_qga_channel
+
+    - name: Install QEMU guest agent without waiting for an absent device
+      ansible.builtin.apt:
+        name: qemu-guest-agent
+        state: present
+        cache_valid_time: 3600
+        policy_rc_d: 101
+      register: os_configure_qga_package
+
+    # Ubuntu's udev rule starts this static unit when the channel appears.
+    - name: Start QEMU guest agent when its channel is available
+      ansible.builtin.systemd_service:
+        name: qemu-guest-agent
+        state: started
+      when:
+        - os_configure_qga_channel.stat.exists
+        - not (ansible_check_mode and os_configure_qga_package.changed)
+
+    - name: Report missing QEMU guest agent channel
+      ansible.builtin.debug:
+        msg: Enable the agent in Proxmox and fully stop and start this VM during maintenance.
+      when: not os_configure_qga_channel.stat.exists
+
 - name: Ensure UFW is installed
   ansible.builtin.apt:
     name: ufw

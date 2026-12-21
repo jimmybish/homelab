@@ -1,0 +1,49 @@
+---
+- name: "Manage power for {{ vm_name }}"
+  vars:
+    vm: "{{ vm_records | selectattr('name', 'defined') | selectattr('name', 'equalto', vm_name) | first }}"
+  delegate_to: "{{ vm.owner }}"
+  become: true
+  block:
+    - name: Recheck VM identity and status on the owning node
+      ansible.builtin.command: pvesh get /nodes/localhost/qemu/{{ vm.vmid }}/status/current --output-format json
+      changed_when: false
+      check_mode: false
+      register: vm_current
+
+    - name: Refuse templates, changed identities and unexpected states
+      vars:
+        current: "{{ vm_current.stdout | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - current.name == vm_name
+          - not (current.template | default(false) | bool)
+          - current.status in ['running', 'stopped']
+          - current.qmpstatus | default(current.status) == current.status
+          - not (vm_cycling | default(false)) or vm_power_state == 'running' or current.status == 'running'
+
+    - name: "Preview power change for {{ vm_name }}"
+      vars:
+        previous: "{{ 'stopped' if vm_cycling | default(false) and vm_power_state == 'running' else (vm_current.stdout | from_json).status }}"
+      ansible.builtin.debug:
+        msg: "{{ vm.owner }}: {{ vm_name }} ({{ vm.vmid }}) {{ previous }} -> {{ vm_power_state }}"
+      changed_when: previous != vm_power_state
+      when: ansible_check_mode
+
+    - name: "Apply requested power state for {{ vm_name }}"
+      ansible.builtin.command:
+        cmd: "{{ 'qm start ' ~ vm.vmid if vm_power_state == 'running' else 'qm shutdown ' ~ vm.vmid ~ ' --timeout 180 --forceStop 0' }}"
+      changed_when: true
+      when:
+        - not ansible_check_mode
+        - (vm_current.stdout | from_json).status != vm_power_state
+
+    - name: "Verify requested power state for {{ vm_name }}"
+      ansible.builtin.command: qm status {{ vm.vmid }}
+      changed_when: false
+      register: vm_result
+      until: >-
+        vm_result.rc == 0 and vm_result.stdout | trim == 'status: ' ~ vm_power_state
+      retries: 12
+      delay: 5
+      when: not ansible_check_mode

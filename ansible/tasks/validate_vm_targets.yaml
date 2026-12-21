@@ -1,0 +1,66 @@
+---
+- name: Require explicit inventory names
+  ansible.builtin.assert:
+    that:
+      - target_hosts is defined
+      - target_hosts is string
+      - target_hosts | trim | length > 0
+      - vm_power_action in ['shutdown', 'start', 'cycle']
+    fail_msg: Supply a comma-separated list of inventory names using -e target_hosts=...
+
+- name: Parse requested hosts in input order
+  ansible.builtin.set_fact:
+    requested_hosts: "{{ target_hosts.split(',') | map('trim') | list }}"
+    vm_records: []
+
+- name: Reject unknown names, empty entries and duplicates before contacting Proxmox
+  ansible.builtin.assert:
+    that:
+      - requested_hosts | difference(groups['all']) | length == 0
+      - requested_hosts | unique | length == requested_hosts | length
+      - vm_power_action == 'shutdown' or requested_hosts | difference(groups['ubuntu_qemu_guests']) | length == 0
+    fail_msg: Use distinct inventory names. Startup and cycling accept only ubuntu_qemu_guests.
+
+- name: Respect the shutdown play's inventory limit
+  ansible.builtin.set_fact:
+    selected_hosts: "{{ requested_hosts | select('in', ansible_play_hosts_all) | list if vm_power_action == 'shutdown' else requested_hosts }}"
+
+- name: Select managed VMs
+  ansible.builtin.set_fact:
+    vm_targets: "{{ selected_hosts | select('in', groups['ubuntu_qemu_guests']) | list }}"
+
+- name: Require a matching selection and valid Ubuntu VM membership
+  ansible.builtin.assert:
+    that:
+      - selected_hosts | length > 0
+      - vm_targets | difference(groups['ubuntu']) | length == 0
+    fail_msg: Check the inventory limit and Ubuntu VM group membership.
+
+- name: Discover local VMs on every Proxmox node
+  ansible.builtin.command: pvesh get /nodes/localhost/qemu --output-format json
+  delegate_to: "{{ item }}"
+  become: true
+  loop: "{{ groups['proxmox_hosts'] if vm_targets else [] }}"
+  register: vm_nodes
+  changed_when: false
+  check_mode: false
+
+- name: Associate each VM with its current node
+  ansible.builtin.set_fact:
+    vm_records: "{{ vm_records + (item.stdout | from_json | map('combine', {'owner': item.item}) | list) }}"
+  loop: "{{ vm_nodes.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Validate the entire selection before changing power
+  vars:
+    matches: "{{ vm_records | selectattr('name', 'defined') | selectattr('name', 'equalto', item) | list }}"
+  ansible.builtin.assert:
+    that:
+      - matches | length == 1
+      - matches[0].vmid | int == hostvars[item].proxmox_vmid | int
+      - not (matches[0].template | default(false) | bool)
+      - matches[0].status in ['running', 'stopped']
+      - vm_power_action != 'cycle' or matches[0].status == 'running'
+    fail_msg: "Missing, ambiguous or unexpected VM: {{ item }}. Check Proxmox and inventory."
+  loop: "{{ vm_targets }}"

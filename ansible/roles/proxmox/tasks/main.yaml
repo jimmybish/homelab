@@ -1,4 +1,25 @@
 ---
+- name: Discover local QEMU VMs
+  ansible.builtin.command: pvesh get /nodes/localhost/qemu --output-format json
+  changed_when: false
+  check_mode: false
+  register: proxmox_local_vms
+  tags: qemu_guest_agent
+
+- name: Configure local Ubuntu QEMU guest agents
+  ansible.builtin.include_tasks:
+    file: guest_agent.yaml
+    apply:
+      tags: qemu_guest_agent
+  loop: "{{ proxmox_local_vms.stdout | from_json }}"
+  loop_control:
+    loop_var: proxmox_vm
+    label: "{{ proxmox_vm.vmid }}"
+  when:
+    - proxmox_vm.name | default('') in groups['ubuntu_qemu_guests']
+    - proxmox_vm.name in groups['ubuntu']
+  tags: qemu_guest_agent
+
 - name: Get ZFS autotrim state
   ansible.builtin.command:
     cmd: "zpool get -H -o value autotrim {{ proxmox_zfs_pool }}"
