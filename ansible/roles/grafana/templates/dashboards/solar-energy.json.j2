@@ -1,0 +1,124 @@
+{% set datasource = {"type": "influxdb", "uid": grafana_influxdb_uid} %}
+{% macro panel(id, title, x, y, w, h, unit, measurement, series, kind="timeseries") %}
+{
+  "id": [[ id ]],
+  "title": [[ title | to_json ]],
+  "type": "[[ kind ]]",
+  "gridPos": {"x": [[ x ]], "y": [[ y ]], "w": [[ w ]], "h": [[ h ]]},
+  "datasource": [[ datasource | to_json ]],
+  "interval": "1m",
+  "fieldConfig": {
+    "defaults": {
+      "unit": "[[ unit ]]",
+      "noValue": "No reading",
+      {% if unit == "percent" %}
+      "min": 0, "max": 100,
+      {% endif %}
+      {% if kind == "timeseries" %}
+      "custom": {
+        "drawStyle": "line", "lineWidth": 2, "fillOpacity": 9,
+        "showPoints": "auto", "spanNulls": false,
+        "lineInterpolation": "[[ 'stepAfter' if measurement in ['%', 'kWh', 'weather.home'] else 'linear' ]]",
+        "axisCenteredZero": [[ (measurement == "W" and series | length == 1) | to_json ]]
+      },
+      {% endif %}
+      "color": {"mode": "palette-classic"}
+    },
+    "overrides": [
+      {% for key, label, color in series if kind != "state-timeline" %}
+      {
+        "matcher": {"id": "byName", "options": "[[ label ]]"},
+        "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "[[ color ]]"}}]
+      }[[ "," if not loop.last else "" ]]
+      {% endfor %}
+    ]
+  },
+  "options": {
+    {% if kind == "stat" %}
+    "reduceOptions": {"calcs": ["lastNotNull"], "fields": "/^[[ series[0][1] ]]$/", "values": false},
+    "textMode": "value", "colorMode": "value", "graphMode": "none"
+    {% elif kind == "state-timeline" %}
+    "mergeValues": true, "showValue": "auto", "legend": {"showLegend": false}
+    {% else %}
+    "tooltip": {"mode": "multi", "sort": "desc"},
+    "legend": {"displayMode": "list", "placement": "bottom", "showLegend": true, "calcs": ["lastNotNull"]}
+    {% endif %}
+  },
+  "targets": [
+    {% for key, label, color in series %}
+    {% set query %}
+from(bucket: "homeassistant")
+  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)
+  |> filter(fn: (r) => r._measurement == "[[ measurement ]]"
+{% if measurement == "weather.home" %}
+    and r.domain == "weather" and r.entity_id == "home" and r._field == "[[ key ]]")
+{% else %}
+    and r.domain == "sensor" and r.entity_id == "[[ key ]]" and r._field == "value")
+{% endif %}
+{% if kind == "stat" %}
+  |> last()
+{% elif kind == "timeseries" %}
+  |> aggregateWindow(every: v.windowPeriod, fn: [[ 'mean' if measurement == 'W' else 'last' ]], createEmpty: false)
+{% endif %}
+  |> keep(columns: ["_time", "_value"])
+  |> rename(columns: {_value: "[[ label ]]"})
+    {% endset %}
+    {
+      "refId": "[[ 'ABC'[loop.index0] ]]",
+      "datasource": [[ datasource | to_json ]],
+      "query": [[ query | trim | to_json ]]
+    }[[ "," if not loop.last else "" ]]
+    {% endfor %}
+  ]
+}
+{% endmacro %}
+{
+  "uid": "solar-energy",
+  "title": "Solar & Energy | GoodWe",
+  "description": "Home Assistant via InfluxDB. Cards show the last reading in the selected range. Daily energy counters reset at local midnight. Weather observations are from Met.no via weather.home.",
+  "tags": ["solar", "energy", "home-assistant", "weather"],
+  "timezone": "Australia/Sydney",
+  "schemaVersion": 39,
+  "graphTooltip": 1,
+  "refresh": "1m",
+  "time": {"from": "now-24h", "to": "now"},
+  "panels": [
+    [[ panel(1, "Combined solar", 0, 0, 6, 4, "watt", "W", [
+      ("total_pv_power", "Solar", "yellow")], "stat") ]],
+    [[ panel(2, "Battery charge", 6, 0, 6, 4, "percent", "%", [
+      ("battery_state_of_charge", "Charge", "green")], "stat") ]],
+    [[ panel(3, "Weather at home", 12, 0, 6, 4, "string", "weather.home", [
+      ("state", "Conditions", "light-blue")], "stat") ]],
+    [[ panel(4, "Outside temperature", 18, 0, 6, 4, "celsius", "weather.home", [
+      ("temperature", "Temperature", "orange")], "stat") ]],
+    [[ panel(12, "Weather conditions | Met.no", 0, 4, 24, 4, "string", "weather.home", [
+      ("state", "Home", "light-blue")], "state-timeline") ]],
+    [[ panel(5, "Solar production", 0, 8, 24, 9, "watt", "W", [
+      ("total_pv_power", "Combined", "yellow"),
+      ("pv_power", "GoodWe 1", "orange"),
+      ("pv_power_2", "GoodWe 2", "blue")]) ]],
+    [[ panel(8, "Battery state of charge", 0, 17, 24, 8, "percent", "%", [
+      ("battery_state_of_charge", "Charge", "green")]) ]],
+    [[ panel(6, "Grid  |  + export / - import", 0, 25, 12, 8, "watt", "W", [
+      ("meter_active_power_total", "Grid", "purple")]) ]],
+    [[ panel(7, "Battery  |  + discharge / - charge", 12, 25, 12, 8, "watt", "W", [
+      ("battery_power", "Battery", "green")]) ]],
+    [[ panel(9, "Daily solar generation", 0, 33, 8, 8, "kwatth", "kWh", [
+      ("today_s_pv_generation", "GoodWe 1", "orange"),
+      ("today_s_pv_generation_2", "GoodWe 2", "blue")]) ]],
+    [[ panel(10, "Daily grid energy", 8, 33, 8, 8, "kwatth", "kWh", [
+      ("today_energy_import", "Imported", "red"),
+      ("today_energy_export", "Exported", "purple")]) ]],
+    [[ panel(11, "Daily battery energy", 16, 33, 8, 8, "kwatth", "kWh", [
+      ("today_battery_charge", "Charged", "green"),
+      ("today_battery_discharge", "Discharged", "blue")]) ]],
+    [[ panel(13, "Sky and humidity", 0, 41, 8, 8, "percent", "weather.home", [
+      ("cloud_coverage", "Cloud cover", "blue"),
+      ("humidity", "Humidity", "purple")]) ]],
+    [[ panel(14, "Temperature and dew point", 8, 41, 8, 8, "celsius", "weather.home", [
+      ("temperature", "Temperature", "orange"),
+      ("dew_point", "Dew point", "blue")]) ]],
+    [[ panel(15, "Wind speed", 16, 41, 8, 8, "velocitykmh", "weather.home", [
+      ("wind_speed", "Wind", "light-blue")]) ]]
+  ]
+}
