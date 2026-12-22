@@ -1,8 +1,83 @@
 {% set datasource = {"type": "influxdb", "uid": grafana_influxdb_uid} %}
-{% macro panel(id, title, x, y, w, h, unit, measurement, series, kind="timeseries") %}
+{% set meter_query %}
+import "date"
+import "timezone"
+option location = timezone.location(name: "Australia/Hobart")
+meterChanges = (key, since) => {
+  readMeter = (start, stop) => from(bucket: "homeassistant")
+    |> range(start: start, stop: stop)
+    |> filter(fn: (r) => r._measurement == "kWh" and r.domain == "sensor"
+      and r.entity_id == key and r._field == "value")
+  // Home Assistant only reports changes, so the baseline can predate yesterday.
+  baseline = readMeter(start: date.sub(d: 7d, from: since), stop: since) |> last()
+  samples = readMeter(start: since, stop: v.timeRangeStop)
+  changes = union(tables: [baseline, samples])
+    |> group()
+    |> sort(columns: ["_time"])
+    |> difference(nonNegative: true)
+  zero = baseline |> map(fn: (r) => ({_time: since, _value: 0.0}))
+  return union(tables: [zero, changes])
+    |> group()
+    |> range(start: since, stop: v.timeRangeStop)
+}
+{% endset %}
+{% set tariff_query %}
+import "strings"
+[[ meter_query ]]
+// Aurora Tariff 93 runs on AEST year-round, while billing days use Hobart time.
+aest = timezone.fixed(offset: 10h)
+hourly = (key) => meterChanges(key: key, since: v.timeRangeStart)
+  |> aggregateWindow(every: 1h, fn: sum, createEmpty: true, timeSrc: "_start")
+  |> fill(value: 0.0)
+  |> set(key: "meter", value: key)
+
+// https://www.auroraenergy.com.au/residential/products/residential-all-prices
+daily = union(tables: [hourly(key: "meter_total_energy_import"), hourly(key: "meter_total_energy_export")])
+  |> map(fn: (r) => {
+    weekday = date.weekDay(t: r._time, location: aest)
+    hour = date.hour(t: r._time, location: aest)
+    peak = weekday >= 1 and weekday <= 5 and ((hour >= 7 and hour < 10) or (hour >= 16 and hour < 21))
+    buying = r.meter == "meter_total_energy_import"
+    return {day: date.truncate(t: r._time, unit: 1d),
+      peak: if buying and peak then r._value else 0.0,
+      offpeak: if buying and not peak then r._value else 0.0,
+      exported: if buying then 0.0 else r._value}
+  })
+  |> group(columns: ["day"])
+  |> reduce(identity: {peak: 0.0, offpeak: 0.0, exported: 0.0}, fn: (r, accumulator) =>
+    ({peak: accumulator.peak + r.peak, offpeak: accumulator.offpeak + r.offpeak, exported: accumulator.exported + r.exported}))
+  |> group()
+  |> map(fn: (r) => {
+    // Find the next local midnight even on 23- and 25-hour days.
+    tomorrow = date.truncate(t: date.add(d: 30h, to: r.day), unit: 1d)
+    start = if r.day < v.timeRangeStart then v.timeRangeStart else r.day
+    stop = if tomorrow > v.timeRangeStop then v.timeRangeStop else tomorrow
+    fraction = float(v: int(v: stop) - int(v: start)) / float(v: int(v: tomorrow) - int(v: r.day))
+    current = r.day >= 2026-06-30T14:00:00Z
+    rates = if r.day < 2025-06-30T14:00:00Z or r.day >= 2027-06-30T14:00:00Z then die(msg: "Aurora rates only configured for July 2025 through June 2027")
+      else if current then {peak: 0.361878, offpeak: 0.170200, feed: 0.09276, supply: 1.723469}
+      else {peak: 0.354782, offpeak: 0.166862, feed: 0.08782, supply: 1.511814}
+    return {Day: strings.substring(v: string(v: date.add(d: 12h, to: r.day)), start: 0, end: 10),
+      Peak: r.peak * rates.peak, OffPeak: r.offpeak * rates.offpeak,
+      Credit: r.exported * rates.feed, Supply: fraction * rates.supply}
+  })
+
+total = daily |> reduce(identity: {Peak: 0.0, OffPeak: 0.0, Credit: 0.0, Supply: 0.0}, fn: (r, accumulator) =>
+  ({Peak: accumulator.Peak + r.Peak, OffPeak: accumulator.OffPeak + r.OffPeak,
+    Credit: accumulator.Credit + r.Credit, Supply: accumulator.Supply + r.Supply}))
+  |> set(key: "Day", value: "Selected range")
+union(tables: [daily, total])
+  |> group()
+  |> map(fn: (r) => ({r with Imports: r.Peak + r.OffPeak, Net: r.Peak + r.OffPeak + r.Supply - r.Credit}))
+  |> sort(columns: ["Day"], desc: true)
+{% endset %}
+{% macro panel(id, title, x, y, w, h, unit, measurement, series, kind="timeseries", daily_meter=false) %}
 {
   "id": [[ id ]],
   "title": [[ title | to_json ]],
+  {% if daily_meter %}
+  "description": "Running grid imports and exports since Hobart midnight, derived from the GoodWe meter's lifetime kWh counters. Changes are attributed to the time they are reported.",
+  {% endif %}
   "type": "[[ kind ]]",
   "gridPos": {"x": [[ x ]], "y": [[ y ]], "w": [[ w ]], "h": [[ h ]]},
   "datasource": [[ datasource | to_json ]],
@@ -47,6 +122,19 @@
   "targets": [
     {% for key, label, color in series %}
     {% set query %}
+{% if daily_meter %}
+[[ meter_query ]]
+midnight = date.truncate(t: v.timeRangeStart, unit: 1d)
+meterChanges(key: "[[ key ]]", since: midnight)
+  |> aggregateWindow(every: 5m, fn: sum, createEmpty: true)
+  |> fill(value: 0.0)
+  // Keep the interval ending at midnight in the previous day.
+  |> timeShift(duration: -1ms, columns: ["_time"])
+  |> window(every: 1d)
+  |> cumulativeSum()
+  |> window(every: inf)
+  |> filter(fn: (r) => r._time >= v.timeRangeStart)
+{% else %}
 from(bucket: "homeassistant")
   |> range(start: v.timeRangeStart, stop: v.timeRangeStop)
   |> filter(fn: (r) => r._measurement == "[[ measurement ]]"
@@ -59,6 +147,7 @@ from(bucket: "homeassistant")
   |> last()
 {% elif kind == "timeseries" %}
   |> aggregateWindow(every: v.windowPeriod, fn: [[ 'mean' if measurement == 'W' else 'last' ]], createEmpty: false)
+{% endif %}
 {% endif %}
   |> keep(columns: ["_time", "_value"])
   |> rename(columns: {_value: "[[ label ]]"})
@@ -77,7 +166,7 @@ from(bucket: "homeassistant")
   "title": "Solar & Energy | GoodWe",
   "description": "Home Assistant via InfluxDB. Cards show the last reading in the selected range. Daily energy counters reset at local midnight. Weather observations are from Met.no via weather.home.",
   "tags": ["solar", "energy", "home-assistant", "weather"],
-  "timezone": "Australia/Sydney",
+  "timezone": "Australia/Hobart",
   "schemaVersion": 39,
   "graphTooltip": 1,
   "refresh": "1m",
@@ -89,8 +178,34 @@ from(bucket: "homeassistant")
       ("battery_state_of_charge", "Charge", "green")], "stat") ]],
     [[ panel(3, "Weather at home", 12, 0, 6, 4, "string", "weather.home", [
       ("state", "Conditions", "light-blue")], "stat") ]],
-    [[ panel(4, "Outside temperature", 18, 0, 6, 4, "celsius", "weather.home", [
-      ("temperature", "Temperature", "orange")], "stat") ]],
+    {% set net_query %}
+[[ tariff_query ]]
+  |> filter(fn: (r) => r.Day == "Selected range")
+  |> keep(columns: ["Net"])
+    {% endset %}
+    {
+      "id": 4, "type": "stat", "title": "Cost or Credit",
+      "description": "Estimated imports plus supply minus feed-in credits for the selected range. Negative is a credit; positive is a cost.",
+      "gridPos": {"x": 18, "y": 0, "w": 6, "h": 4},
+      "datasource": [[ datasource | to_json ]],
+      "targets": [{"refId": "A", "datasource": [[ datasource | to_json ]], "query": [[ net_query | trim | to_json ]]}],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "prefix:$", "decimals": 2, "noValue": "No reading",
+          "color": {"mode": "thresholds"},
+          "thresholds": {"mode": "absolute", "steps": [
+            {"color": "green", "value": null},
+            {"color": "red", "value": 0}
+          ]},
+          "mappings": [{"type": "value", "options": {"0": {"color": "gray", "text": "$0.00"}}}]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "/^Net$/", "values": false},
+        "textMode": "value", "colorMode": "value", "graphMode": "none"
+      }
+    },
     [[ panel(12, "Weather conditions | Met.no", 0, 4, 24, 4, "string", "weather.home", [
       ("state", "Home", "light-blue")], "state-timeline") ]],
     [[ panel(5, "Solar production", 0, 8, 24, 9, "watt", "W", [
@@ -107,18 +222,35 @@ from(bucket: "homeassistant")
       ("today_s_pv_generation", "GoodWe 1", "orange"),
       ("today_s_pv_generation_2", "GoodWe 2", "blue")]) ]],
     [[ panel(10, "Daily grid energy", 8, 33, 8, 8, "kwatth", "kWh", [
-      ("today_energy_import", "Imported", "red"),
-      ("today_energy_export", "Exported", "purple")]) ]],
+      ("meter_total_energy_import", "Imported", "red"),
+      ("meter_total_energy_export", "Exported", "purple")], daily_meter=true) ]],
     [[ panel(11, "Daily battery energy", 16, 33, 8, 8, "kwatth", "kWh", [
       ("today_battery_charge", "Charged", "green"),
       ("today_battery_discharge", "Discharged", "blue")]) ]],
-    [[ panel(13, "Sky and humidity", 0, 41, 8, 8, "percent", "weather.home", [
+    {
+      "id": 16, "type": "table", "title": "Aurora Tariff 93 | Estimated costs and feed-in credits (AUD)",
+      "description": "Selected range first, then Hobart days within that range. Imports = peak + off-peak. Net = imports + prorated daily supply - feed-in credit. Negative net means a credit. Weekday peaks 7-10 am and 4-9 pm AEST (8-11 am and 5-10 pm in summer). Standing offers July 2025 - June 2027. GoodWe meter changes are priced when reported; gaps and tariff boundaries can affect estimates. Excludes concessions and other fees.",
+      "gridPos": {"x": 0, "y": 41, "w": 24, "h": 7},
+      "datasource": [[ datasource | to_json ]],
+      "targets": [{"refId": "A", "datasource": [[ datasource | to_json ]], "query": [[ tariff_query | trim | to_json ]]}],
+      "transformations": [{"id": "organize", "options": {
+        "indexByName": {"Day": 0, "Peak": 1, "OffPeak": 2, "Imports": 3, "Supply": 4, "Credit": 5, "Net": 6},
+        "renameByName": {"OffPeak": "Off-peak", "Credit": "Feed-in credit"}
+      }}],
+      "fieldConfig": {"defaults": {}, "overrides": [
+        {"matcher": {"id": "byType", "options": "number"}, "properties": [
+          {"id": "unit", "value": "prefix:A$"}, {"id": "decimals", "value": 2}
+        ]}
+      ]},
+      "options": {"showHeader": true}
+    },
+    [[ panel(13, "Sky and humidity", 0, 48, 8, 8, "percent", "weather.home", [
       ("cloud_coverage", "Cloud cover", "blue"),
       ("humidity", "Humidity", "purple")]) ]],
-    [[ panel(14, "Temperature and dew point", 8, 41, 8, 8, "celsius", "weather.home", [
+    [[ panel(14, "Temperature and dew point", 8, 48, 8, 8, "celsius", "weather.home", [
       ("temperature", "Temperature", "orange"),
       ("dew_point", "Dew point", "blue")]) ]],
-    [[ panel(15, "Wind speed", 16, 41, 8, 8, "velocitykmh", "weather.home", [
+    [[ panel(15, "Wind speed", 16, 48, 8, 8, "velocitykmh", "weather.home", [
       ("wind_speed", "Wind", "light-blue")]) ]]
   ]
 }
