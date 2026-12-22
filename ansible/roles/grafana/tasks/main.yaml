@@ -194,6 +194,7 @@
     - host-availability
     - host-monitoring
     - proxmox-cluster-flux
+    - solar-energy
   notify:
     - Start Grafana
 
