@@ -318,3 +318,24 @@ Move the client-facing WireGuard port to **UDP 4500** (IPsec NAT-T port, always 
 - The **existing role does not automate this**. The pfSense NAT rule and the wg-easy UI port setting are manual steps. If we ever add multi-carrier VPN support, bake `wg_easy_client_port: 4500` into the role and drive both the container's `WG_PORT` and a shared NAT task.
 - Home Wi-Fi over IPv4 works on either port, so home users won't notice — this only bites when a client uses cellular data.
 - Also check DNS: iOS on carrier IPv6 will refuse to use a bare IPv4 DNS server if `Allowed IPs` is a split tunnel. Use full tunnel (`0.0.0.0/0, ::/0`) plus `DNS = 192.168.0.1` in the client config.
+
+---
+
+## Frigate (nvr) GPU Missing or Decoder Crashing
+
+**Symptoms:** `/dev/dri/renderD128` is missing on `nvr`, Frigate will not start, or its log repeats `Ffmpeg process crashed unexpectedly`.
+
+### Background
+
+`nvr` (VMID 106, proxmox-2) receives an **SR-IOV virtual function** (`00:02.3`), not the whole iGPU. Stock Ubuntu i915 cannot drive it and logs `Device is non-operational; MMIO access returns 0xFFFFFFFF!`. The `frigate` role therefore pins a kernel and the `i915-sriov-dkms` driver together, with a small patch for kernel APIs Ubuntu backported. Never pass `00:02.0` to a VM; upstream warns that it crashes every other virtual function.
+
+### Fix
+
+1. **Wrong kernel:** `uname -r` must match `frigate_kernel_version`. If a newer kernel was installed, purge it so GRUB boots the pinned one, then rerun `deploy_frigate.yaml --tags frigate_gpu`. Kernel 6.8.0-151 is reported to hang at boot with this driver ([issue 522](https://github.com/strongtz/i915-sriov-dkms/issues/522)).
+2. **Driver:** `modinfo -n i915` must be under `updates/dkms`, and `dmesg | grep i915` must show `Running in SR-IOV VF mode`.
+3. **`Failed to sync surface`:** the config is using `preset-vaapi`, which crashes every 20-60 seconds on this GPU. Use `preset-intel-qsv-h264` and keep every camera's detect stream on H.264.
+4. **`bind source path does not exist: /srv/frigate-media/.frigate-media-mounted`:** the QNAP iSCSI volume is not mounted. This is a deliberate guard against recording to the root disk. Restore the mount (`sudo mount /srv/frigate-media`), then run `docker compose start` in `/etc/docker-storage/frigate`.
+
+### Upgrading
+
+The driver release that supports kernel 6.8 is unmaintained, and `nvr` gets no kernel security updates while pinned. The long-term fix is to rebuild `nvr` on a release whose kernel the current driver supports, then update the pins and drop the patch.

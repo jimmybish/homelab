@@ -47,6 +47,7 @@ ubuntu:
     omada-sdn:
     plex-lxc:
     proxy:
+    nvr:
 
 # Match both VMID and inventory name, independent of node placement.
 # Add new Ubuntu VMs to both groups. Run os_setup.yaml then deploy_proxmox.yaml
@@ -61,6 +62,8 @@ ubuntu_qemu_guests:
       proxmox_vmid: 103
     proxy:
       proxmox_vmid: 104
+    nvr:
+      proxmox_vmid: 106
     hermes:
       proxmox_vmid: 1000
 
@@ -120,6 +123,11 @@ proxy_host:
   hosts:
     proxy:
 
+# NVR (Network Video Recorder)
+nvr_host:
+  hosts:
+    nvr:
+    
 # Homepage
 homepage_host:
   hosts:

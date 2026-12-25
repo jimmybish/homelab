@@ -1,0 +1,30 @@
+services:
+  frigate:
+    image: ghcr.io/blakeblackshear/frigate:{{ frigate_version }}
+    container_name: frigate
+    restart: unless-stopped
+    stop_grace_period: 30s
+    shm_size: "{{ frigate_shm_size }}"
+    devices:
+      - {{ frigate_render_device }}:/dev/dri/renderD128
+    environment:
+      - TZ={{ timezone }}
+    env_file:
+      - path: frigate.env
+        format: raw
+    ports:
+      - '{{ frigate_port }}:8971'
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - {{ frigate_config_folder }}:/config
+      - {{ frigate_media_folder }}:/media/frigate
+      - type: bind
+        source: {{ frigate_media_sentinel }}
+        target: /run/frigate-media-mounted
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: {{ frigate_cache_size_bytes }}

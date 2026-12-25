@@ -1,0 +1,100 @@
+---
+# Research Notes - Frigate
+# Official Source: https://docs.frigate.video/frigate/installation
+# Example Compose: https://github.com/blakeblackshear/frigate/blob/v0.18.4/docs/docs/frigate/installation.md
+# NGINX Proxy Config: adapted from linuxserver/reverse-proxy-confs frigate.subdomain.conf.sample
+# Homepage Widget: exists, but needs a Frigate login; add one after creating a viewer user
+# Last Updated: 2026-12-24
+#
+# Security:
+# - Stay on >= 0.18.4. Older releases have critical advisories, including
+#   unauthenticated RCE (CVE-2026-123007, fixed 0.18.3) and an authentication
+#   bypass (fixed 0.18.4).
+# - Port 5000 (unauthenticated admin) and 8554 (unauthenticated RTSP restream)
+#   are deliberately not published. Docker-published ports bypass UFW.
+# - The initial admin password is generated and printed once in the container log.
+
+frigate_version: "0.18.4"
+frigate_port: 8971 # Authenticated UI/API, self-signed TLS
+
+frigate_folder: "{{ docker_storage_folder }}/frigate"
+frigate_config_folder: "{{ frigate_folder }}/config" # config.yml and SQLite DB
+
+# iSCSI volume on the QNAP, mounted by the host with nofail.
+frigate_media_folder: "/srv/frigate-media"
+frigate_media_mount_unit: 'srv-frigate\x2dmedia.mount'
+# Only exists on the mounted volume, so its bind mount stops the container from
+# starting (and filling the root disk) when the NAS is unavailable.
+frigate_media_sentinel: "{{ frigate_media_folder }}/.frigate-media-mounted"
+
+# Kernel and driver are pinned as a pair: the driver patch only matches this
+# kernel, and 6.8.0-151 is reported to hang at boot (i915-sriov-dkms issue 522).
+frigate_kernel_version: "6.8.0-149-generic"
+frigate_i915_version: "2025.07.22"
+frigate_i915_url: >-
+  https://github.com/strongtz/i915-sriov-dkms/releases/download/{{
+  frigate_i915_version }}/i915-sriov-dkms_{{ frigate_i915_version }}_amd64.deb
+frigate_i915_sha256: "3689d15571ac895ef3f8f1128e9251b9597ccd60deae52f5db637755d0253d53"
+frigate_render_device: "/dev/dri/renderD128"
+# preset-vaapi crashes on this SR-IOV GPU every 20-60 seconds with "Failed to
+# sync surface". QSV is stable, but needs every detect stream to be H.264.
+frigate_hwaccel_preset: preset-intel-qsv-h264
+
+frigate_shm_size: "256mb"
+frigate_cache_size_bytes: 1000000000
+
+# config.yml is seeded once, then owned by the Frigate UI (zones, masks, PTZ
+# calibration). Use -e frigate_config_force=true to overwrite it from here.
+frigate_config_force: false
+
+frigate_record_continuous_days: 3
+frigate_record_motion_days: 7
+frigate_record_event_days: 30
+frigate_snapshot_days: 30
+
+frigate_track_objects:
+  - person
+  - car
+  - dog
+  - cat
+
+# name: lowercase letters, digits and underscores only.
+# Credentials are vaulted in group_vars/nvr_host/vars.yaml.
+frigate_cameras:
+  - name: back_door
+    friendly_name: Back door
+    host: 192.168.20.11
+    user: "{{ frigate_camera_11_user }}"
+    password: "{{ frigate_camera_11_password }}"
+    main_path: /stream1
+    sub_path: /stream2
+  - name: dining_room
+    friendly_name: Dining Room
+    host: 192.168.20.12
+    user: "{{ frigate_camera_12_user }}"
+    password: "{{ frigate_camera_12_password }}"
+    main_path: /stream1
+    sub_path: /stream2
+  # Dual-lens 180 degree panorama (7680x2160 main stream). Its ONVIF service has
+  # no TranslationSpaceFov, so PTZ works but Frigate autotracking does not.
+  - name: back_yard
+    friendly_name: Back yard
+    host: 192.168.20.13
+    user: "{{ frigate_camera_13_user }}"
+    password: "{{ frigate_camera_13_password }}"
+    main_path: /media/live/1/1
+    sub_path: /media/live/1/2
+    # The substream squashes the panorama; restore its shape for detection.
+    detect_width: 1704
+    detect_height: 480
+    # Browsers may not decode 7680x2160 H.264.
+    live_default: sub
+    ptz: true
+    onvif_port: 80
+
+frigate_configure_homepage: true
+frigate_configure_proxy: true
+# The shared pfsense_dns_* tasks return 404 since the router moved to OPNsense.
+# Enable once their OPNsense replacements are merged.
+frigate_configure_dns: false
+frigate_is_proxied: true

@@ -1,0 +1,103 @@
+---
+# nvr receives an SR-IOV virtual function of the Proxmox host's iGPU. Stock
+# i915 cannot drive one, so the guest needs the same out-of-tree driver as the
+# host. See ansible/docs/known-issues.md before changing the kernel or driver version.
+- name: Install pinned kernel and driver build tools
+  ansible.builtin.apt:
+    name:
+      - "linux-image-{{ frigate_kernel_version }}"
+      - "linux-headers-{{ frigate_kernel_version }}"
+      - "linux-modules-extra-{{ frigate_kernel_version }}"
+      - build-essential
+      - dkms
+      - gcc-12
+      - patch
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Configure i915 module options
+  ansible.builtin.copy:
+    content: |
+      blacklist xe
+      options i915 enable_guc=3
+    dest: /etc/modprobe.d/i915-sriov.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Reboot into the pinned kernel
+  ansible.builtin.reboot:
+    reboot_timeout: 600
+  when: ansible_facts.kernel != frigate_kernel_version
+
+- name: Get running kernel
+  ansible.builtin.command: uname -r
+  register: frigate_running_kernel
+  changed_when: false
+
+- name: Assert the pinned kernel is running
+  ansible.builtin.assert:
+    that: frigate_running_kernel.stdout == frigate_kernel_version
+    fail_msg: >-
+      Running {{ frigate_running_kernel.stdout }}, expected {{ frigate_kernel_version }}.
+      Remove newer kernels so GRUB boots the pinned one.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Download SR-IOV driver
+  ansible.builtin.get_url:
+    url: "{{ frigate_i915_url }}"
+    dest: "/usr/local/src/{{ frigate_i915_url | basename }}"
+    checksum: "sha256:{{ frigate_i915_sha256 }}"
+    owner: root
+    group: root
+    mode: '0644'
+
+# Extracted rather than installed: the package builds on install, which fails
+# before the patch can be applied.
+- name: Extract SR-IOV driver source
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail &&
+      dpkg-deb --fsys-tarfile /usr/local/src/{{ frigate_i915_url | basename }}
+      | tar -x -C / ./usr/src/i915-sriov-dkms-{{ frigate_i915_version }}
+    executable: /bin/bash
+    creates: "/usr/src/i915-sriov-dkms-{{ frigate_i915_version }}/dkms.conf"
+
+- name: Patch SR-IOV driver for Ubuntu's backported kernel APIs
+  ansible.posix.patch:
+    src: "i915-sriov-ubuntu-{{ frigate_kernel_version | regex_replace('-generic$', '') }}.patch"
+    basedir: "/usr/src/i915-sriov-dkms-{{ frigate_i915_version }}"
+    strip: 1
+
+- name: Build and install SR-IOV driver
+  ansible.builtin.command:
+    cmd: "dkms install i915-sriov-dkms/{{ frigate_i915_version }} -k {{ frigate_kernel_version }}"
+    creates: "/lib/modules/{{ frigate_kernel_version }}/updates/dkms/i915.ko"
+  register: frigate_i915_build
+
+- name: Load the newly built driver
+  when: frigate_i915_build is changed
+  block:
+    - name: Update initramfs
+      ansible.builtin.command: "update-initramfs -u -k {{ frigate_kernel_version }}"
+      changed_when: true
+
+    - name: Unload stock i915 driver
+      community.general.modprobe:
+        name: i915
+        state: absent
+
+    - name: Load SR-IOV i915 driver
+      community.general.modprobe:
+        name: i915
+        state: present
+
+- name: Check the GPU render device
+  ansible.builtin.wait_for:
+    path: "{{ frigate_render_device }}"
+    timeout: 30
+    msg: >-
+      {{ frigate_render_device }} is missing. Check `dmesg | grep i915` on
+      {{ inventory_hostname }} and the VF assigned in Proxmox.
