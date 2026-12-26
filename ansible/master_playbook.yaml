@@ -120,6 +120,13 @@
 - name: Deploy LLM Shim
   ansible.builtin.import_playbook: deploy_llm_shim.yaml
 
+# Review r2 finding 4: Honcho routes EVERY LLM tier through the llm_shim
+# upstream, so it must never precede it in the master ordering (a cold
+# full-converge would otherwise boot the deriver against an absent shim and
+# recreate the ConnectionRefused loop this card removes).
+- name: Deploy Honcho
+  ansible.builtin.import_playbook: deploy_honcho.yaml
+
 - name: Re-enable Grafana alerts after deployment
   hosts: localhost, all
   gather_facts: false

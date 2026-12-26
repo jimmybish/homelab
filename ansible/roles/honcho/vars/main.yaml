@@ -1,0 +1,249 @@
+---
+# Research Notes - Honcho (plastic-labs/honcho)
+# Official repo: https://github.com/plastic-labs/honcho
+# Release used: v3.6.0 (published 2026-11-10; verified via GitHub releases API)
+# Upstream compose example: https://github.com/plastic-labs/honcho/blob/v3.6.0/docker-compose.yml.example
+# Image availability (research gate 1, verified 2026-11-11 via GHCR tags/list +
+# manifests API): ghcr.io/plastic-labs/honcho publishes version tags
+# (v3.6.0 index digest sha256:eb906a2d251aa48b22347e4465b40785ea7a84e2bfd1105780416bf1f0121099,
+# linux/amd64 + linux/arm64). No source build needed - unlike firecrawl, the
+# upstream registry is usable, so this role pins the published image by tag.
+#
+# Health endpoint (research gate 2): src/main.py defines @app.get("/health")
+# returning {"status":"ok"} with NO auth dependency. The card's "/healthz"
+# does not exist upstream; the compose healthcheck mirrors upstream's
+# /health probe. Verified against the v3.6.0 release tarball.
+#
+# Entrypoint (research gate 4): upstream runs alembic migrations at boot via
+# docker/entrypoint.sh -> scripts/provision_db.py -> src.migrate.main() before
+# exec'ing fastapi. The api service replicates upstream's entrypoint override
+# so migrations run automatically. migrations/env.py runs
+# CREATE EXTENSION IF NOT EXISTS vector itself, so database/init.sql is not
+# required (unlike the upstream compose's bind-mounted init.sql).
+#
+# Services: api + deriver + database (pgvector/pgvector:pg15) + redis
+# (redis:8.2) per upstream docker-compose.yml.example. NO mcp service
+# (pinned decision). DB/redis are NOT published to the host: upstream's
+# 127.0.0.1 publishes are dropped and POSTGRES_HOST_AUTH_METHOD=trust is
+# removed; the api/deriver containers reach them over the compose network
+# with the vaulted password.
+#
+# LLM backend (card t_50fa2e91, 2026-12-15): ALL Honcho LLM tiers route
+# through the llm_shim (roles/llm_shim, internal_llm_shim_url, PR #40),
+# which translates response_format structured-output requests for the
+# current fleet inference engine. The pre-shim backends (a llama.cpp
+# sidecar and a vLLM endpoint on two now-decommissioned hosts) are gone,
+# which is why PR #35 was closed unmerged and this role was re-pointed
+# instead of ported as-is. Internal hostnames are intentionally not
+# named in tracked files (review r2 finding 5).
+# Embeddings stay on the in-compose TEI embedder (below) and never used
+# those endpoints. Embedding model + dims are set BEFORE first migration
+# (the api container fail-boots on a dimension mismatch via
+# src/startup/embedding_validator.py).
+#
+# Auth: AUTH_USE_AUTH=true with the vaulted AUTH_JWT_SECRET (HS256).
+# /health stays unauthenticated (verified in src/main.py). MULTI_TENANT=false
+# (pinned). TENANT_ID is stamped on the first migration and cannot change
+# afterwards - set deliberately here.
+#
+# Deploy card t_296f2e57 RESOLUTION of the earlier TODO list (2026-11-11):
+#   - "Restore LiteLLM :4000 or repoint": resolved by repointing to the
+#     fleet vLLM endpoint at the time; superseded by the t_50fa2e91 shim
+#     re-point below (that endpoint is decommissioned).
+#   - "Set embedding model + dims BEFORE first migration": resolved by the
+#     in-compose TEI embedder + EMBEDDING_VECTOR_DIMENSIONS=768 + the
+#     configure_embeddings.py ALTER slotted into the api entrypoint between
+#     alembic and fastapi (upstream bootstrap order).
+#
+# Container user: upstream image runs as non-root "app" (uid from image);
+# postgres official image entrypoint chowns its own PGDATA, so the bind
+# directories are root-owned 0755 pre-start.
+
+honcho_version: "v3.6.0"
+honcho_image: "ghcr.io/plastic-labs/honcho:v3.6.0@sha256:eb906a2d251aa48b22347e4465b40785ea7a84e2bfd1105780416bf1f0121099"
+honcho_postgres_image: "pgvector/pgvector:pg15"
+honcho_redis_image: "redis:8.2"
+
+# LAN-only exposure (pinned decision): docker-proxy binds the published port
+# to the hermes LAN address; nothing is bound on 0.0.0.0.
+#
+# Private-topology values are vaulted (review r1 finding 8 - pii-pre-review
+# treats RFC1918 host/CIDR literals in tracked files as PII). The _secret
+# vars hold the vault ciphertext blocks below; the working vars are the
+# standard lazy-template indirection (same pattern as internal_domain), so
+# comparison/argv consumers always receive the decrypted str.
+honcho_bind_address: "{{ honcho_bind_address_secret }}"
+honcho_port: 8000
+honcho_container_port: 8000
+honcho_api_workers: 1
+honcho_deriver_workers: 1
+
+# Compose project dir (pinned: {{ docker_storage_folder }}/honcho)
+honcho_folder: "{{ docker_storage_folder }}/honcho"
+honcho_database_folder: "{{ honcho_folder }}/database"
+honcho_redis_folder: "{{ honcho_folder }}/redis"
+
+# Database (password is vaulted below; upstream's trust auth is dropped)
+honcho_postgres_user: "honcho"
+honcho_postgres_database: "honcho"
+
+# Single-tenant, self-hosted posture (pinned)
+honcho_multi_tenant: false
+honcho_tenant_id: "hermes"
+honcho_namespace: "hermes"
+honcho_vector_store_type: "pgvector"
+
+# Auth (pinned): JWT HS256 auth enabled with a vaulted secret.
+honcho_auth_use_auth: true
+
+# LLM backend (card t_50fa2e91 re-point, 2026-12-15): ALL tiers (deriver,
+# summary, dialectic minimal..max, both dreams) ride the llm_shim on the
+# honcho host itself (internal_llm_shim_url, roles/llm_shim per PR #40),
+# which fronts the current fleet inference engine and folds
+# response_format structured-output requests into the prompt (the engine
+# 400s on response_format natively). The shim enforces a constant-time
+# bearer key: honcho_llm_api_key below is now a lazy reference to the
+# vaulted llm_shim_api_key (group_vars/all) - no secret duplication, and
+# the shim validates it on every call.
+# History: the pre-shim backends on two decommissioned hosts are gone (the
+# live deriver logged 568+ ConnectionRefused hits per 24h against them
+# before this re-point); the old small-tier + FALLBACK routing from PR #35
+# was dropped here rather than ported. Internal hostnames and their ports
+# are intentionally not named in tracked files (review r2 finding 5).
+# honcho_llm_base_url gets "/v1" appended for OpenAI-transport base URLs.
+# NB: NOT internal_llm_shim_url (FQDN): containers on the shim host resolve
+# the host alias through the host resolver's loopback stub, so the FQDN
+# loops back to a refused connection inside the container's own namespace
+# (live-probed 2026-12-15). The shim's published port binds
+# honcho_bind_address (LAN IPv4, vaulted) only; the hairpin source range is
+# already in the shim's DOCKER-USER allow set.
+honcho_llm_base_url: "http://{{ honcho_bind_address }}:4000"
+honcho_llm_model: "Qwen3.8-Flash-Next"
+honcho_deriver_structured_output_mode: "json_object"
+honcho_llm_api_key: "{{ llm_shim_api_key }}"
+
+# Embeddings (deploy card t_296f2e57 decision): NO /v1/embeddings endpoint
+# exists anywhere in the fleet (the vLLM probe 404s, no ollama/TEI anywhere,
+# the app-host :8000 ports are web UIs). The startup validators
+# (src/startup/embedding_validator.py) fail CLOSED on any dim mismatch, and
+# the deriver + hybrid recall both need vectors. This role therefore runs an
+# in-compose CPU embedder (Text Embeddings Inference, /v1/embeddings is in
+# its openapi surface, tag cpu-1.9.4 digest 2538ea1c verified on GHCR)
+# serving BAAI/bge-base-en-v1.5 (768-dim) on the compose network only.
+# bge-base is MIT-licensed; ~400 MB model cache under honcho_folder/tei,
+# ~300 MB CPU RSS - fits hermes (11 GB free, 15 GB RAM headroom OK).
+# EMBEDDING_VECTOR_DIMENSIONS is IMMUTABLE after the first migration: the
+# columns are created vector(1536) by default, and the api entrypoint runs
+# scripts/configure_embeddings.py --yes (present in the image, ships ALTERs
+# to EMBEDDING.* dims before validators run) - change this value later only
+# via the upstream destroy+rebuild recipe.
+honcho_embedding_enabled: true
+honcho_embedding_image: "ghcr.io/huggingface/text-embeddings-inference:cpu-1.9.4@sha256:2538ea1c9640d3763b15af668039d24172d063b42337b0c27796fc2be180c78d"
+honcho_embedding_model: "BAAI/bge-base-en-v1.5"
+honcho_embedding_dimensions: 768
+honcho_embedding_folder: "{{ honcho_folder }}/tei"
+# Compose-internal only (no host publish, same policy as database/redis).
+honcho_embedding_base_url: "http://embeddings:80"
+
+# Feature flags: API-only LAN service - no SWAG proxy, no DNS alias, no
+# reverse-proxy exposure (clients use http://<LAN IP>:8000 directly), and no
+# Homepage tile (Honcho has no web UI of its own; plumbing stays invisible).
+honcho_configure_proxy: false
+honcho_configure_dns: false
+honcho_is_proxied: false
+
+honcho_readiness_retries: 40
+honcho_readiness_delay: 5
+
+# UFW source pinning (deploy card t_296f2e57): never open 8000 to Anywhere.
+# All current callers (hermes profiles, mgmt verification) are on the LAN
+# CIDR. Keep the list in vars so an extra monitoring host can be added
+# without touching tasks. The CIDR is vaulted (review r1 finding 8); the
+# indirection resolves to a plain str at task-argument templating time.
+honcho_ufw_sources:
+  - "{{ honcho_ufw_source_cidr_secret }}"
+honcho_ufw_allow_anywhere: false
+
+# DOCKER-USER enforcement (PR#45 finding 4974410447): UFW INPUT rules do
+# NOT gate Docker's published bridge port (DNAT -> FORWARD bypasses INPUT),
+# so a service-scoped DOCKER-USER chain is the real restriction on :8000.
+# The allow set is in-lo (host probes), 172.16.0.0/12 (Docker-internal
+# hairpin sources), and, when enabled, the same vaulted LAN CIDRs the UFW
+# rule pins (one posture, two enforcement points). Everything else is
+# DROP'd before Docker's blanket ACCEPT. Mirrors roles/llm_shim (PR#40)
+# with the honcho-local multi-peer variant documented in
+# files/docker_user_enforce.sh.
+honcho_docker_user_allow_lan: true
+honcho_fw_script_path: /usr/local/sbin/honcho-docker-user-enforce.sh
+# Multi-peer DOCKER-USER contract: hermes co-hosts three enforced published
+# tuples (kanban-ui :9470, llm-shim :4000, honcho :8000). Format is
+# semicolon-separated "prefix,chain,ports" (ports plus-separated; systemd
+# Environment= cannot carry spaces). The two siblings keep their reviewed
+# single-peer scripts untouched; honcho's converger accepts the pair and
+# never inserts ahead of their jumps (see the script header).
+honcho_docker_user_peers: "llm-shim,DOCKER-USER-LLMSHIM,4000;kanban-ui,DOCKER-USER-KANBAN,9470"
+# Teardown switch (llm_shim/kanban_ui precedent):
+#   ansible-playbook -i inventory.yaml deploy_honcho.yaml -e honcho_state=absent --tags honcho_firewall
+# removes jump+guard+prelock+chain+unit+drop-in+script. It gates only the
+# (tagged) firewall tasks; the deploy tasks are not state-gated, so the
+# absent path is deliberately tag-scoped -- a full untagged run with
+# state=absent would still converge the containers.
+honcho_state: present
+
+# --- Vaulted secrets -------------------------------------------------------
+# Minted 2026-11-11 (dev A card t_b0564bec) with:
+#   ansible-vault encrypt_string --vault-password-file ~/ansible_key \
+#     --stdin-name '<var>'   (value piped via stdin, never argv)
+# v2 note: the first mint pass used a non-existent --stdin flag and produced
+# corrupt (odd-length hex) blocks that failed decryption; all three blocks
+# below were re-minted with fresh values and decrypt-verified against
+# ~/ansible_key.
+#
+# Deploy card t_296f2e57 alignment (2026-11-11): roles/hermes
+# hermes_honcho_client_jwt_secret (dev B's mint of the same AUTH_JWT_SECRET)
+# was corrupt in its committed block and has been RE-VAULTED on mgmt to this
+# exact plaintext - decrypt-verified byte-identical to honcho_auth_jwt_secret.
+# honcho_llm_api_key is no longer minted here: since the t_50fa2e91 re-point
+# it lazily references the vaulted llm_shim_api_key (group_vars/all), the
+# single shim bearer secret the re-pointed tiers authenticate with.
+
+honcho_postgres_password: !vault |
+  $ANSIBLE_VAULT;1.1;AES256
+  38353439653362386261373066396531633465313937623237643638306237373035396334383439
+  3938353764666132633761336631346637383734323638340a316533656537373538333561366635
+  33356438393264663966383064646636303866383264633531633566353533653937383530346364
+  3834623533323636320a386334373461633664323364336533626330303230613934343037396332
+  62663838326535666462353539646365643635323134333531643265323862653031656538333363
+  6265393564326339393437383063386664633736396533396137
+
+honcho_auth_jwt_secret: !vault |
+  $ANSIBLE_VAULT;1.1;AES256
+  39346130346230643839393239343639613632326331363837636134613763356466353635666437
+  6166663032633439373566613261366265386133386339380a613030366365333965313535666530
+  34366663613466663461306433646131343964393861363263356166353232656464633939656264
+  3932306364343939310a356365633837623839666537303930313365303064303166323365636630
+  36303966636339343635316465366230343237306432653163363039386336613031623936616461
+  35613736386533386165653536626463363336376138646632336339316565393364306633336634
+  33363133343030393333636362316466653439303233313736383534313233386331363663323236
+  64313031393833616663
+
+# Private-topology secrets (review r1 finding 8): RFC1918 bind address and
+# LAN CIDR are durable internal-topology identifiers (pii-pre-review) - kept
+# as vault ciphertext, consumed through the honcho_bind_address /
+# honcho_ufw_sources indirections above. Minted 2026-11-11 fix card
+# t_0d641077 via ansible-vault encrypt_string (stdin pipe, never argv).
+honcho_bind_address_secret: !vault |
+            $ANSIBLE_VAULT;1.1;AES256
+            61616432396130613430313066303965396137376232646433366633613637373535633430393332
+            3265346533633738363932633866333861346636366664320a373639653336646336316538666265
+            66653266616233376534313762326436346461663639376433343838633233636561343731653166
+            6662376639353031370a663539393533313738316635333930636231643635666536353065653866
+            6238
+
+honcho_ufw_source_cidr_secret: !vault |
+            $ANSIBLE_VAULT;1.1;AES256
+            66323139623364623566666133653961643361666462306339653831356638396331623633363433
+            3831656338663237663135626366396461363531386636620a306362626335306535636162613034
+            65333861376663383032386266383866643930646430353739363966306466386362623535613364
+            3438336237323961630a626239313639353233316330386435383865383334303962616232626365
+            6166
