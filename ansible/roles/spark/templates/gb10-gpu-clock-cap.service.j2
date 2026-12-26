@@ -1,0 +1,19 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Cap GB10 GPU clock to avoid log-less power-offs under load
+# PartOf and WantedBy=nvidia-persistenced reapply the cap when the driver's
+# persistence daemon is restarted, or stopped and started.
+Wants=nvidia-persistenced.service
+After=nvidia-persistenced.service
+PartOf=nvidia-persistenced.service
+# Apply the cap before containers can start GPU work.
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/nvidia-smi --lock-gpu-clocks={{ spark_gpu_clock_min_mhz }},{{ spark_gpu_clock_max_mhz }}
+ExecStop=/usr/bin/nvidia-smi --reset-gpu-clocks
+
+[Install]
+WantedBy=multi-user.target nvidia-persistenced.service
