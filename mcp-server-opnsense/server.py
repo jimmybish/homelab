@@ -31,7 +31,7 @@ OPNSENSE_VERIFY_SSL = os.environ.get("OPNSENSE_VERIFY_SSL", "false").lower() in 
 OPNSENSE_MCP_HOST = os.environ.get("OPNSENSE_MCP_HOST", "127.0.0.1")
 OPNSENSE_MCP_PORT = int(os.environ.get("OPNSENSE_MCP_PORT", "8854"))
 
-_DEFAULT_WRITABLE_INTERFACES = {"lan", "opt1", "opt2", "opt3", "opt4"}
+_DEFAULT_WRITABLE_INTERFACES = {"lan", "opt1", "opt2", "opt3", "opt4", "opt5"}
 _NEVER_WRITABLE_INTERFACES = {"wan", "__floating", "__any", "floating", "any"}
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
 
@@ -687,7 +687,7 @@ async def reconfigure_unbound() -> str:
 
 @mcp.tool()
 async def get_firewall_interfaces() -> str:
-    """List OPNsense firewall interface identifiers and labels (e.g., wan, lan, opt3=IoT, opt4=Servers, __floating)."""
+    """List OPNsense firewall interface identifiers and labels (e.g., wan, lan, opt3=IoT, opt4=Servers, opt5=Cameras, __floating)."""
     return _dump(await _get_client().get("/api/firewall/filter/get_interface_list"))
 
 
@@ -749,7 +749,7 @@ async def search_firewall_groups(current: int = 1, row_count: int = 100) -> str:
 
 @mcp.tool()
 async def add_firewall_rule(rule: dict[str, Any]) -> str:
-    """Create an internal/inter-VLAN firewall filter rule (e.g., interface='lan', 'opt3', 'opt4'). Hard-blocked for WAN, floating/empty, or interfacenot rules. Pass flat rule fields (interface, action, direction, ipprotocol, protocol, source_net, destination_net, destination_port, description, enabled, log, sequence); call apply_firewall_rules afterwards."""
+    """Create an internal/inter-VLAN firewall filter rule (e.g., interface='lan', 'opt3', 'opt4', 'opt5'). Hard-blocked for WAN, floating/empty, or interfacenot rules. Pass flat rule fields (interface, action, direction, ipprotocol, protocol, source_net, destination_net, destination_port, description, enabled, log, sequence); call apply_firewall_rules afterwards."""
     inner = _unwrap_envelope(rule, "rule")
     _assert_rule_writable(inner, context="add_firewall_rule")
     return _dump(await _get_client().post("/api/firewall/filter/add_rule", {"rule": inner}))
