@@ -20,3 +20,8 @@ spark_cx7_nfs_interface: "enp1s0f1np1"
 # TensorFold head host (first host in the `spark` inventory group) and API port.
 spark_tensorfold_head_host: "{{ (groups['spark'] | default([])) | first | default('') }}"
 spark_tensorfold_api_port: 8888
+
+# GPU clock range (MHz) locked at boot. GB10 hosts can power off without logs
+# under GPU load at stock clocks (~2400 MHz); see docs/known-issues.md.
+spark_gpu_clock_min_mhz: 300
+spark_gpu_clock_max_mhz: 2200

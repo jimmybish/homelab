@@ -428,3 +428,41 @@
     - inventory_hostname == spark_tensorfold_head_host
   tags:
     - spark_nfs
+
+# GB10 GPU clock cap (see docs/known-issues.md, "Spark Hosts Power Off Under GPU Load")
+- name: Deploy GPU clock cap service
+  ansible.builtin.template:
+    src: gb10-gpu-clock-cap.service.j2
+    dest: /etc/systemd/system/gb10-gpu-clock-cap.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: spark_gpu_clock_unit
+  tags:
+    - spark_gpu_clock
+
+# Restarted here rather than by a handler so the check below sees the new cap.
+- name: Enable and apply GPU clock cap # noqa no-handler
+  ansible.builtin.systemd_service:
+    name: gb10-gpu-clock-cap.service
+    state: "{{ 'restarted' if spark_gpu_clock_unit is changed else 'started' }}"
+    enabled: true
+    daemon_reload: "{{ spark_gpu_clock_unit is changed }}"
+  when: not (ansible_check_mode and spark_gpu_clock_unit is changed)
+  tags:
+    - spark_gpu_clock
+
+- name: Verify GPU clock is within the cap
+  ansible.builtin.command:
+    cmd: nvidia-smi --query-gpu=clocks.current.graphics --format=csv,noheader,nounits
+  register: spark_gpu_clock_current
+  changed_when: false
+  retries: 5
+  delay: 2
+  until:
+    - spark_gpu_clock_current.rc == 0
+    - spark_gpu_clock_current.stdout | trim | int > 0
+    - spark_gpu_clock_current.stdout | trim | int <= spark_gpu_clock_max_mhz | int
+  when: not ansible_check_mode
+  tags:
+    - spark_gpu_clock

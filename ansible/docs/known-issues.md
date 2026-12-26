@@ -107,6 +107,43 @@ Because a scrape failure doesn't necessarily mean the host is down, this alert s
 
 ---
 
+## Spark Hosts Power Off Under GPU Load (No Logs)
+
+**Alert:** `cAdvisor` down for `sparky.jimmynrose.id.au:8089` is usually first, because Prometheus scrapes it directly. Node Exporter goes stale instead of reporting `up=0`.
+**Symptoms:** A Spark host (MSI MS-C931, NVIDIA GB10) disappears mid-inference and stays off until it is power-cycled by hand. The journal stops mid-stream with no shutdown, panic, Xid, OOM or thermal message, and `/sys/fs/pstore` is empty.
+
+**Occurrences:** Sparky, 2026-12-22 04:57:21 and 2026-12-26 02:12:31 AEDT. Memory, swap and load were normal both times. The last SoC temperatures were 93°C and 97°C, which Sparky also reaches on days without a failure (the critical trip is 104.8°C). Nova ran the same workload, hotter, without failing.
+
+**Root cause:** Not proven. The symptoms match GB10 power-offs reported by other owners, where a protection circuit cuts power on a current or temperature transient faster than Linux can log it. See [DGX-Spark-Hard-Poweroff-Fix](https://github.com/tonyd2wild/DGX-Spark-Hard-Poweroff-Fix) and [NVIDIA forum 385262](https://forums.developer.nvidia.com/t/dgx-spark-log-less-hard-power-off-under-load-thermal-sensor-fault-firmware-up-to-date-matches-rmad-case-377365/385262).
+
+### Confirm it
+
+Check when the *other* Spark host lost its direct ConnectX-7 links. If they dropped at the moment the logs stopped and stayed down until the host was started again, it lost power rather than hung:
+
+```
+ssh nova 'journalctl -k --since "<date>" | grep -E "mlx5_core.*Link (up|down)"'
+```
+
+### Mitigation (applied to Sparky and Nova 2026-12-26)
+
+The `spark` role installs `gb10-gpu-clock-cap.service`, which locks the GPU clock to 300-2200 MHz at boot (stock is about 2400 MHz). Change `spark_gpu_clock_max_mhz` to adjust it, then deploy only the cap:
+
+```
+ansible-playbook -i inventory.yaml deploy_spark.yaml --vault-password-file ~/ansible_key --tags spark_gpu_clock
+```
+
+Check it with `systemctl status gb10-gpu-clock-cap` and `nvidia-smi --query-gpu=clocks.gr --format=csv`. To remove it from a host, run `sudo systemctl disable --now gb10-gpu-clock-cap`, which also restores stock clocks.
+
+**After NVIDIA package updates**, reboot the host or rerun the command above: the upgrade stops `nvidia-persistenced` without starting it again, which also drops the cap.
+
+### If it happens again with the cap active
+
+1. Lower `spark_gpu_clock_max_mhz` (for example to 2000).
+2. Update the EC and SoC firmware with `fwupdmgr` in a planned window, then unplug the host fully before starting it. On 2026-12-26 Sparky was on EC 10700 / SoC 10800 and Nova on 10800 / 10900, with 11000 / 11100 available.
+3. Raise a warranty claim with MSI.
+
+---
+
 ## N8N Discord Trigger Reconnect Loop
 
 **Alert:** `N8N Discord Trigger Reconnect Loop` (Grafana, severity: warning)
