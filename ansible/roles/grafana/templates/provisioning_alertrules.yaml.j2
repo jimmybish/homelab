@@ -517,3 +517,73 @@ groups:
                     type: gt
                     params:
                       - 0
+
+  # EdgeXpert chassis thermals - MSI EdgeXpert-class hosts in the `spark`
+  # inventory group. The chassis PC speaker beeps in the ~90°C band; this
+  # rule correlates the beep via the same alert lane. Scoped to the package-ish
+  # zones (thermal_zone0/2/5) which plateau together under load, and to that
+  # inventory group only - other fleet hosts idle hot on their coretemp zones
+  # and would be pure noise here. No fan RPM sensors are exposed on these
+  # hosts, so hwmon temp is the only remote thermal signal. The instance
+  # alternation below is derived from groups['spark'] at deploy time.
+  - orgId: 1
+    name: edgexpert_thermal
+    folder: Infrastructure
+    interval: 1m
+    rules:
+      - uid: edgexpert-temp-high-1
+        title: EdgeXpert Chassis Temperature High
+        condition: C
+        for: {{ grafana_alert_edgexpert_temp_for }}
+        noDataState: "OK"
+        execErrState: "OK"
+        annotations:
+          summary: "EdgeXpert package thermal zone high on {% raw %}{{ $labels.instance }}{% endraw %} ({% raw %}{{ $labels.chip }}{% endraw %})"
+          description: "Package thermal zone is {% raw %}{{ printf \"%.1f\" $values.B.Value }}{% endraw %}°C, above {{ grafana_alert_edgexpert_temp_threshold }}°C for {{ grafana_alert_edgexpert_temp_for }} (matches the chassis PC-speaker beep band; idle baseline ~55°C). Resolves once it drops below {{ grafana_alert_edgexpert_temp_recovery_threshold }}°C."
+          runbook_url: "https://wiki.{{ internal_domain }}/hardware#edgexpert-thermals"
+        labels:
+          severity: warning
+          component: thermal
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: {{ grafana_prometheus_uid }}
+            model:
+              refId: A
+              # One series per (instance, chip): the reduce step (B) is required so
+              # the threshold (C) evaluates a single instant value per series rather
+              # than a multi-point range frame.
+              expr: "max by (instance, chip) (node_hwmon_temp_celsius{chip=~\"thermal_thermal_zone[025]\",instance=~\"({{ groups['spark'] | map('regex_escape') | join('|') | replace('\\', '\\\\\\\\') }})\\\\..*\"})"
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              intervalMs: 1000
+              maxDataPoints: 43200
+              settings:
+                mode: ""
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - {{ grafana_alert_edgexpert_temp_threshold }}
+                  # Recovery threshold (hysteresis): once firing, stay firing until below this.
+                  unloadEvaluator:
+                    type: lt
+                    params:
+                      - {{ grafana_alert_edgexpert_temp_recovery_threshold }}
