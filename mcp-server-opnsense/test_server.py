@@ -145,6 +145,12 @@ class OPNsenseClientAndGuardrailTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
             self.assertEqual(res_add["result"], "saved")
+            res_add_cameras = json.loads(
+                await server.add_firewall_rule(
+                    {"interface": "opt5", "action": "block", "source_net": "opt5", "destination_net": "lan"}
+                )
+            )
+            self.assertEqual(res_add_cameras["result"], "saved")
             res_upd = json.loads(
                 await server.update_firewall_rule("lan-uuid-1", {"interface": "lan", "action": "block"})
             )
