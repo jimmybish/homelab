@@ -54,7 +54,6 @@ Save it as `/tmp/pfsense_get.yaml`, then pass only the relative endpoint:
 ```bash
 cd ansible
 ansible-playbook -i inventory.yaml /tmp/pfsense_get.yaml \
-  --vault-password-file ~/ansible_key \
   -e 'pfsense_endpoint=firewall/rules'
 ```
 
@@ -67,7 +66,7 @@ All paths are relative to `https://router/api/v2/`.
 ### Firewall Rules
 
 ```bash
-ansible-playbook -i inventory.yaml /tmp/pfsense_get.yaml --vault-password-file ~/ansible_key -e 'pfsense_endpoint=firewall/rules'
+ansible-playbook -i inventory.yaml /tmp/pfsense_get.yaml -e 'pfsense_endpoint=firewall/rules'
 ```
 
 Returns every rule across all interfaces. Fields worth inspecting per rule:
@@ -80,7 +79,7 @@ Returns every rule across all interfaces. Fields worth inspecting per rule:
 ### NAT Port Forwards
 
 ```bash
-ansible-playbook -i inventory.yaml /tmp/pfsense_get.yaml --vault-password-file ~/ansible_key -e 'pfsense_endpoint=firewall/nat/port_forwards'
+ansible-playbook -i inventory.yaml /tmp/pfsense_get.yaml -e 'pfsense_endpoint=firewall/nat/port_forwards'
 ```
 
 Key fields per entry:
@@ -92,7 +91,7 @@ Key fields per entry:
 ### Active State Table
 
 ```bash
-ansible-playbook -i inventory.yaml /tmp/pfsense_get.yaml --vault-password-file ~/ansible_key -e 'pfsense_endpoint=firewall/states?limit=5000'
+ansible-playbook -i inventory.yaml /tmp/pfsense_get.yaml -e 'pfsense_endpoint=firewall/states?limit=5000'
 ```
 
 Each entry represents a live flow through pfSense. Fields:
@@ -106,7 +105,7 @@ The state table is gold for confirming whether traffic is reaching pfSense at al
 ### Firewall Logs
 
 ```bash
-ansible-playbook -i inventory.yaml /tmp/pfsense_get.yaml --vault-password-file ~/ansible_key -e 'pfsense_endpoint=status/logs/firewall?limit=2000'
+ansible-playbook -i inventory.yaml /tmp/pfsense_get.yaml -e 'pfsense_endpoint=status/logs/firewall?limit=2000'
 ```
 
 Returns raw pf log lines. Only **default-deny** and **rules with logging enabled** appear here. A missing log entry doesn't necessarily mean no drop — but combined with an absent state entry it does.

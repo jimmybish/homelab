@@ -43,7 +43,7 @@ Create `deploy_<service>.yaml` in the `ansible/` directory:
 **CRITICAL: Test your role thoroughly before adding to master playbook!**
 
 ```bash
-ansible-playbook -i inventory.yaml deploy_<service>.yaml --vault-password-file ~/ansible_key
+ansible-playbook -i inventory.yaml deploy_<service>.yaml
 ```
 
 ### Verification Steps
@@ -87,7 +87,7 @@ ansible-playbook -i inventory.yaml deploy_<service>.yaml --vault-password-file ~
 6. **Test idempotency:**
    ```bash
    # Run the playbook a second time
-   ansible-playbook -i inventory.yaml deploy_<service>.yaml --vault-password-file ~/ansible_key
+   ansible-playbook -i inventory.yaml deploy_<service>.yaml
    
    # Expected: All tasks "ok" with no "changed" tasks
    ```
@@ -156,7 +156,7 @@ All playbooks are run from the `ansible/` directory.
 
 ```bash
 cd ~/homelab/ansible
-ansible-playbook -i inventory.yaml <playbook>.yaml --vault-password-file ~/ansible_key
+ansible-playbook -i inventory.yaml <playbook>.yaml
 ```
 
 ### Common Flags
@@ -164,7 +164,6 @@ ansible-playbook -i inventory.yaml <playbook>.yaml --vault-password-file ~/ansib
 | Flag | Purpose | Example |
 |------|---------|---------|
 | `-i inventory.yaml` | Specify inventory file | Always required |
-| `--vault-password-file ~/ansible_key` | Decrypt vault secrets | Required for most deploy playbooks |
 | `--limit '<pattern>'` | Restrict to specific hosts | `--limit 'docker-1'` |
 | `--limit '!<host>'` | Exclude specific hosts | `--limit '!mgmt'` |
 | `--tags '<tag>'` | Run only tagged tasks | `--tags 'homepage_config'` |
@@ -177,12 +176,12 @@ ansible-playbook -i inventory.yaml <playbook>.yaml --vault-password-file ~/ansib
 
 ```bash
 # Deploy all services in order
-ansible-playbook -i inventory.yaml master_playbook.yaml --vault-password-file ~/ansible_key
+ansible-playbook -i inventory.yaml master_playbook.yaml
 
 # Deploy a single service
-ansible-playbook -i inventory.yaml deploy_grafana.yaml --vault-password-file ~/ansible_key
-ansible-playbook -i inventory.yaml deploy_arr.yaml --vault-password-file ~/ansible_key
-ansible-playbook -i inventory.yaml deploy_plex.yaml --vault-password-file ~/ansible_key
+ansible-playbook -i inventory.yaml deploy_grafana.yaml
+ansible-playbook -i inventory.yaml deploy_arr.yaml
+ansible-playbook -i inventory.yaml deploy_plex.yaml
 # ... same pattern for all deploy_*.yaml playbooks
 ```
 
@@ -213,28 +212,28 @@ ansible-playbook -i inventory.yaml deploy_plex.yaml --vault-password-file ~/ansi
 
 ```bash
 # Update all Ubuntu hosts (dist-upgrade + reboot if changed, runs serial: 1)
-ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key
+ansible-playbook -i inventory.yaml update_ubuntu.yaml
 
 # Update all Ubuntu hosts except mgmt
-ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key --limit '!mgmt'
+ansible-playbook -i inventory.yaml update_ubuntu.yaml --limit '!mgmt'
 
 # Pull latest Docker images and recreate containers across all Ubuntu hosts
-ansible-playbook -i inventory.yaml update_docker_containers.yaml --vault-password-file ~/ansible_key
+ansible-playbook -i inventory.yaml update_docker_containers.yaml
 
 # Preview only: no Grafana silence API writes, pruning, or container/image changes
-ansible-playbook -i inventory.yaml update_docker_containers.yaml --vault-password-file ~/ansible_key --limit ubuntu --check
+ansible-playbook -i inventory.yaml update_docker_containers.yaml --limit ubuntu --check
 
 # Update Docker containers on a single host
-ansible-playbook -i inventory.yaml update_docker_containers.yaml --vault-password-file ~/ansible_key --limit 'docker-1'
+ansible-playbook -i inventory.yaml update_docker_containers.yaml --limit 'docker-1'
 
 # Stop all containers on specified hosts (interactive prompt)
-ansible-playbook -i inventory.yaml stop_containers.yaml --vault-password-file ~/ansible_key
+ansible-playbook -i inventory.yaml stop_containers.yaml
 
 # Shutdown specified hosts (interactive prompt)
-ansible-playbook -i inventory.yaml shutdown_hosts.yaml --vault-password-file ~/ansible_key
+ansible-playbook -i inventory.yaml shutdown_hosts.yaml
 
 # Initial OS setup (users, packages, SSH, firewall)
-ansible-playbook -i inventory.yaml os_setup.yaml --vault-password-file ~/ansible_key
+ansible-playbook -i inventory.yaml os_setup.yaml
 ```
 
 For container updater safety/exclusions and local regressions, see
@@ -254,13 +253,13 @@ also changes where a relative `--file` is resolved.
 
 ```bash
 # Update all Homepage service entries without full redeployment
-ansible-playbook -i inventory.yaml master_playbook.yaml --vault-password-file ~/ansible_key --tags homepage_config
+ansible-playbook -i inventory.yaml master_playbook.yaml --tags homepage_config
 
 # Rebuild Homepage infrastructure + all service entries
-ansible-playbook -i inventory.yaml master_playbook.yaml --vault-password-file ~/ansible_key --tags homepage
+ansible-playbook -i inventory.yaml master_playbook.yaml --tags homepage
 
 # Update Homepage entry for a single service
-ansible-playbook -i inventory.yaml deploy_grafana.yaml --vault-password-file ~/ansible_key --tags homepage
+ansible-playbook -i inventory.yaml deploy_grafana.yaml --tags homepage
 ```
 
 ### Host Groups (from inventory)
@@ -303,10 +302,10 @@ unit first, then query it again before asserting:
 
 ```bash
 # Dry run to preview changes
-ansible-playbook -i inventory.yaml deploy_grafana.yaml --vault-password-file ~/ansible_key --check --diff
+ansible-playbook -i inventory.yaml deploy_grafana.yaml --check --diff
 
 # Run with maximum verbosity
-ansible-playbook -i inventory.yaml deploy_grafana.yaml --vault-password-file ~/ansible_key -vvv
+ansible-playbook -i inventory.yaml deploy_grafana.yaml -vvv
 
 # Test connectivity to all hosts
 ansible -i inventory.yaml all -m ping

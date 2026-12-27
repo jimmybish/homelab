@@ -26,14 +26,12 @@ jellyplex_watched_version: "9.0.0"
 # Two-stage live verification (owned by the root delivery card after review
 # PASS, run from this worktree's ansible/ dir):
 #   1. Deploy with the default (dry-run ON):
-#        ansible-playbook -i inventory.yaml deploy_jellyplex_watched.yaml \
-#          --vault-password-file ~/ansible_key
+#        ansible-playbook -i inventory.yaml deploy_jellyplex_watched.yaml
 #      Inspect the planned mappings/sync: docker logs jellyplex-watched, plus
 #      LOG_FILE/MARK_FILE under {{ jellyplex_watched_folder }}.
 #   2. When the preview is clean, redeploy writes-enabled for the live
 #      verification WITHOUT editing this file:
-#        ansible-playbook -i inventory.yaml deploy_jellyplex_watched.yaml \
-#          --vault-password-file ~/ansible_key -e jellyplex_watched_dryrun=false
+#        ansible-playbook -i inventory.yaml deploy_jellyplex_watched.yaml -e jellyplex_watched_dryrun=false
 #   3. If a persistent writes-enabled default is wanted later (so routine
 #      master_playbook runs do not revert the service to preview mode), it is
 #      a separately staged and separately reviewed finalization change filed

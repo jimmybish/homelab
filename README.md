@@ -113,17 +113,17 @@ Two linuxserver/SWAG containers — one for external traffic, one for internal. 
 
 ### Variables & Secrets
 - Main config: `group_vars/all/vars.yaml`. Per-role config: `roles/[role]/vars/main.yaml`.
-- Secrets encrypted with `ansible-vault` (password file in home directory).
+- Secrets live in [OpenBAO](https://openbao.org/) and load automatically at run time. See [ansible/docs/openbao.md](ansible/docs/openbao.md).
 - Proxy tasks use the first host in each inventory group as the upstream target.
 
 ### Running the Playbook
 
 1. Install `dnspython`: `pipx inject ansible dnspython`
-2. Create an `ansible-vault` password file.
-3. Configure variables in `group_vars/all/vars.yaml` (encrypt secrets with vault).
+2. Deploy OpenBAO and add your secrets to it.
+3. Configure variables in `group_vars/all/vars.yaml`.
 4. Run:
 ```
-ansible-playbook master_playbook.yaml -i inventory.yaml --vault-password-file ~/ansible_key
+ansible-playbook master_playbook.yaml -i inventory.yaml
 ```
 
 ### Monitoring

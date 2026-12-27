@@ -23,7 +23,7 @@ Run everything below from `ansible/`.
 ## Deploy or update
 
 ```bash
-ansible-playbook -i inventory.yaml deploy_openbao.yaml --vault-password-file ~/ansible_key
+ansible-playbook -i inventory.yaml deploy_openbao.yaml
 ```
 
 Base OS: `os_setup.yaml -e os_setup_hosts=openbao_host`. To upgrade OpenBAO, change
@@ -43,7 +43,7 @@ Shows the offline recovery kit, then sets the admin password. Store the kit away
 Asks for the admin password:
 
 ```bash
-ansible-playbook -i inventory.yaml deploy_openbao.yaml --vault-password-file ~/ansible_key --tags openbao_config
+ansible-playbook -i inventory.yaml deploy_openbao.yaml --tags openbao_config
 ```
 
 To replace a lost or exposed Ansible credential:
@@ -100,6 +100,28 @@ ssh -t -i ~/.ssh/bao-1 jimmy@bao-1 sudo openbao-restore-drill
 Restores the newest snapshot into a temporary in-memory copy using the seal key **you
 type from the offline kit**, then deletes it. The live server isn't changed. Run it after
 any seal key change, and occasionally to check the kit is still readable.
+
+## Rebuild when OpenBAO is unavailable
+
+The OpenBAO playbooks need four values that live in OpenBAO itself. Keep an encrypted copy
+with the offline recovery kit. Create it once (choose a new password when asked), then move
+it off `mgmt`:
+
+```bash
+umask 077
+ansible localhost -i inventory.yaml --playbook-dir . -m ansible.builtin.copy \
+  -a "{\"dest\": \"/dev/shm/openbao-bootstrap.json\", \"mode\": \"0600\", \"content\": \"{{ {'internal_domain': internal_domain, 'docker_user': docker_user, 'timezone': timezone, 'ntp_server': ntp_server} | to_json }}\"}"
+ansible-vault encrypt /dev/shm/openbao-bootstrap.json
+```
+
+To use it:
+
+```bash
+HOMELAB_BAO=off ansible-playbook -i inventory.yaml deploy_openbao.yaml \
+  -e @/path/to/openbao-bootstrap.json --ask-vault-pass
+```
+
+Run `os_setup.yaml -e os_setup_hosts=openbao_host` the same way first if the VM is new.
 
 ## Restore a snapshot
 

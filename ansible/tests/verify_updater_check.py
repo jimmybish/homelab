@@ -1,7 +1,7 @@
 """Run ONLY updater --check and compare read-only Docker snapshots on ubuntu.
 
 Run from the repository root: python3 ansible/tests/verify_updater_check.py
-Requires the normal inventory/vault access and ansible.posix.json callback.
+Requires the normal inventory and OpenBAO access and ansible.posix.json callback.
 No snapshot contains container environment variables or interpolated manifests.
 """
 
@@ -44,7 +44,6 @@ print(json.dumps({
 def run(playbook, extra=()):
     command = [
         "ansible-playbook", "-i", "inventory.yaml", str(playbook),
-        "--vault-password-file", str(Path("~/ansible_key").expanduser()),
         "--limit", "ubuntu", *extra,
     ]
     print("TIME:", datetime.now(timezone.utc).isoformat(), flush=True)

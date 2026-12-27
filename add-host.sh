@@ -8,7 +8,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ANSIBLE_DIR="$(cd "$SCRIPT_DIR/ansible" && pwd)"
 INVENTORY_FILE="$ANSIBLE_DIR/inventory.yaml"
-VAULT_KEY="$HOME/ansible_key"
 
 read -rp "Hostname or IP: " HOST
 [[ -z "$HOST" ]] && { echo "Hostname/IP is required." >&2; exit 1; }
@@ -116,7 +115,7 @@ if [[ "$CREATE_AGENT" == false ]]; then
 
   echo
   echo "==> Verifying $BUILD_USER connectivity"
-  ansible "$HOST" -i inventory.yaml -m ping "${BUILD_VARS[@]}" --vault-password-file "$VAULT_KEY"
+  ansible "$HOST" -i inventory.yaml --playbook-dir . -m ping "${BUILD_VARS[@]}"
 
   echo
   echo "==> Running os_setup.yaml on $HOST as $BUILD_USER (no agent user)"
@@ -125,8 +124,7 @@ if [[ "$CREATE_AGENT" == false ]]; then
     --ask-become-pass \
     "${BUILD_VARS[@]}" \
     -e os_setup_hosts="$SETUP_HOSTS" \
-    -e os_configure_manage_agent_user=false \
-    --vault-password-file "$VAULT_KEY"
+    -e os_configure_manage_agent_user=false
 
   echo
   echo "Onboarding complete for $HOST (agent user not created)."
@@ -140,18 +138,16 @@ ansible-playbook -i inventory.yaml os_setup.yaml \
   --tags agent_user \
   --ask-become-pass \
   -e ansible_user="$BUILD_USER" \
-  -e ansible_ssh_private_key_file="$KEY_PATH" \
-  --vault-password-file "$VAULT_KEY"
+  -e ansible_ssh_private_key_file="$KEY_PATH"
 
 echo
 echo "==> Verifying agent user connectivity"
-ansible "$HOST" -i inventory.yaml -m ping --vault-password-file "$VAULT_KEY"
+ansible "$HOST" -i inventory.yaml --playbook-dir . -m ping
 
 echo
 echo "==> Running os_setup.yaml on $HOST"
 ansible-playbook -i inventory.yaml os_setup.yaml \
-  --limit "$HOST" \
-  --vault-password-file "$VAULT_KEY"
+  --limit "$HOST"
 
 echo
 echo "Onboarding complete for $HOST."

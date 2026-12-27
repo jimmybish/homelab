@@ -156,7 +156,7 @@ kanban_ui_compose_file: "{{ kanban_ui_folder }}/docker-compose.yaml"
 kanban_ui_token_file: "{{ kanban_ui_folder }}/token.txt"
 # Proxy trust marker (round-4 finding 1): the app-side half of the shared
 # secret; the proxy-side half is stamped into the SWAG vhost template from
-# the same vault variable (kanban_ui_proxy_secret in group_vars/all).
+# the same OpenBAO value (kanban_ui_proxy_secret).
 kanban_ui_proxy_marker_file: "{{ kanban_ui_folder }}/proxy_marker.txt"
 
 # Feature flags (all mandatory runbook phases enabled)

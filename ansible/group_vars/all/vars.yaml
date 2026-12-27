@@ -41,8 +41,7 @@ locale_lang: "en_AU.UTF-8"
 
 # Global service hostnames derived from inventory groups per the
 # n8n_copilot_mgmt_host precedent (owner directive 2026-09-17): duplicating
-# inventory hostnames as vault vars is redundant and creates a host-move
-# re-encryption tax. Any role may consume these; group/var name coexistence
+# inventory hostnames as secrets is redundant and adds work to a host move. Any role may consume these; group/var name coexistence
 # is intentional.
 plex_host: "{{ groups['plex_host'][0] }}"
 
@@ -181,17 +180,6 @@ external_context7_mcp_url: "https://mcp.context7.com/mcp"
 # --------------------------------------------------------------------------
 
 n8n_copilot_ssh_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAub6oGoC8jyPvbRJYD/ny51yjcKXY0LQ73Ry0Fvs6IG n8n-copilot"
-
-# Belongs to the retired pfSense router. Still referenced by the shared DNS tasks; remove
-# it when those move to OPNsense.
-pfsense_api_key: !vault |
-          $ANSIBLE_VAULT;1.1;AES256
-          34663834336330366239343564396234363665396435643864373264323266313137376261323830
-          3733346666306435353930306265323031636536616431630a343535633237373835336163626365
-          37343066343563303965333266386664616239666534336632346231633964326634343166396531
-          3131363537323936370a363934623939396233666634626337636230663135383932313835343865
-          37303830386138353136333835393164386234343331653230636331346339636465663236306466
-          3466386461383932633734376336386230613061616432343237
 
 # --------------------------------------------------------------------------
 # Paths, folders, ports & storage

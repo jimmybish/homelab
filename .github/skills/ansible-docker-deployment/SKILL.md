@@ -156,7 +156,7 @@ Every role that deploys a Docker service should include a handler to restart it.
 ### Existing Prometheus configuration-only changes
 
 Use `deploy_grafana.yaml --tags prometheus_config --limit grafana_host` with the
-standard inventory/vault flags, not the full-stack restart handler. An atomic
+standard inventory flag, not the full-stack restart handler. An atomic
 template update can leave its single-file bind on an unlinked inode: BusyBox
 `cp` fails with `File exists`. The repository's reload path validates with the
 running promtool, detects/refreshes that stale bind using guarded `dd`, then

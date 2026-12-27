@@ -235,7 +235,7 @@
   # bootstrap token this is force-deployed (no force:false): both halves
   # (this file and the SWAG vhost stamp) render from the SAME vault
   # variable, so every run keeps them in lockstep and a rotation is just
-  # a vault edit + rerun. A stale file here would reject legitimate
+  # an OpenBAO edit + rerun. A stale file here would reject legitimate
   # proxied logins, which the verifier catches loudly.
   ansible.builtin.copy:
     content: "{{ kanban_ui_proxy_secret }}{{ '\n' }}"
@@ -770,7 +770,7 @@
       # so /config/kanban_ui_marker.conf never drifts; the absolute-path
       # include works identically from the vhost. Force-deployed: both
       # halves (this include and the app's 0400 file) render from the SAME
-      # vault variable, so a rotation is a vault edit + rerun.
+      # vault variable, so a rotation is an OpenBAO edit + rerun.
       ansible.builtin.template:
         src: kanban_ui_marker.conf.j2
         dest: "{{ proxy_folder }}/internal/kanban_ui_marker.conf"

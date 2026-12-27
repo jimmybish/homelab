@@ -259,7 +259,7 @@
       - "Service entries will be populated automatically via post_tasks."
       - ""
       - "To update all service entries manually:"
-      - "  ansible-playbook deploy_homepage.yaml --tags homepage_config --vault-password-file ~/ansible_key"
+      - "  ansible-playbook deploy_homepage.yaml --tags homepage_config"
       - ""
       - "Homepage is accessible at: https://homepage.{{ internal_domain }}"
       - "=========================================="

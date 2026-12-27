@@ -256,7 +256,7 @@ N8N must be restarted after installing a community node for it to register the n
       name: "Credential Name"
       type: "<credential_type>"
       data:
-        field1: "{{ vault_var }}"
+        field1: "{{ secret_var }}"
     body_format: json
     validate_certs: false
     status_code: [200, 201]

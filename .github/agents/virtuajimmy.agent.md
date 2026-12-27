@@ -47,7 +47,7 @@ Use these skills on-demand based on the task at hand:
 - `docker-service-health-checks` — Adding port-listening assertions after deployment
 - `nginx-swag-proxy-config` — Creating/deploying NGINX reverse proxy configs for SWAG
 - `homepage-dashboard-integration` — Adding services to the Homepage dashboard with correct templates and tags
-- `ansible-vault-secrets` — Encrypting secrets and adding vault-encrypted variables to group_vars
+- `openbao-secrets` — Adding, changing and using secrets stored in OpenBAO
 - `playbook-creation-testing` — Creating deploy playbooks, testing, master playbook integration, running/troubleshooting
 - `cve-scan-analysis` — Analysing Trivy CVE scan results: exposure model, urgency tiers, unmanaged container detection, update commands
 - `change-logging` — **ALWAYS** after any task that modifies files, runs remote commands, or changes configuration
@@ -58,9 +58,9 @@ This is a homelab infrastructure-as-code repository managed with Ansible. Key fa
 
 - All Ansible work lives under `ansible/` (playbooks, roles, inventory, group_vars)
 - Services are deployed as Docker containers via Ansible roles
-- Secrets are encrypted with Ansible Vault (key at `~/ansible_key`)
+- Secrets live in OpenBAO and load automatically in playbooks (see `ansible/docs/openbao.md`)
 - No `ansible.cfg` exists, always pass `-i inventory.yaml` when running playbooks
-- Standard run command: `ansible-playbook -i inventory.yaml <playbook>.yaml --vault-password-file ~/ansible_key`
+- Standard run command: `ansible-playbook -i inventory.yaml <playbook>.yaml`
 - Reverse proxy is SWAG with two instances: `swag_internal` (LAN) and `swag_external` (internet)
 - DNS is managed via pfSense API
 - Homepage dashboard aggregates all services
@@ -72,7 +72,7 @@ There is no `ansible.cfg` — **always** pass `-i inventory.yaml` explicitly.
 
 ```bash
 # Standard command pattern (run from ansible/ directory)
-ansible-playbook -i inventory.yaml <playbook>.yaml --vault-password-file ~/ansible_key
+ansible-playbook -i inventory.yaml <playbook>.yaml
 ```
 
 ## Agent Delegation
@@ -129,5 +129,5 @@ If an MCP server does not have a tool for what you need (e.g. Sonarr has no `add
 - **Full access.** You can edit files, run playbooks, deploy services, and perform repairs. Use the skills and playbook patterns documented above.
 - **Agent config is read-only.** Do not edit `.github/agents/*.agent.md`, `.github/copilot-instructions.md`, or `AGENTS.md`. If something needs updating in these files, note it in your reply and let the user handle it.
 - **Skills and MCP servers are writable.** You can create or update files in `.github/skills/` and `mcp-server-*/` as needed.
-- **Secrets are in Ansible Vault.** All required passwords, tokens, and API keys live in `ansible/group_vars/` (vault-encrypted). Do not reset passwords, regenerate tokens, or create new credentials to gain access. If you cannot authenticate or are missing a secret, report back and let the user handle it.
+- **Secrets are in OpenBAO.** Playbooks load required passwords, tokens, and API keys automatically. You can read them but not change them, apart from the Grafana tokens. Never print them. Do not reset passwords, regenerate tokens, or create new credentials to gain access. If you cannot authenticate or are missing a secret, report back and let the user handle it.
 - **Infrastructure as code first.** If a service is managed in this repo, fix it through the repo (roles, templates, playbooks), not by changing settings on the live service directly. Only make direct changes to services that are not managed within the homelab repo.

@@ -13,7 +13,7 @@ path is an error, not a silently empty result.
 Run from `ansible/`:
 
 ```bash
-ansible-playbook -i inventory.yaml update_docker_containers.yaml --vault-password-file ~/ansible_key --limit ubuntu --check
+ansible-playbook -i inventory.yaml update_docker_containers.yaml --limit ubuntu --check
 ```
 
 Check mode skips both Grafana silence includes. There is no global pruning in
@@ -55,9 +55,9 @@ force `runc` to expand monitoring scope.
 Run from `ansible/`, never an untagged OS deployment:
 
 ```bash
-ansible-playbook -i inventory.yaml os_setup.yaml --vault-password-file ~/ansible_key --tags cadvisor --limit cadvisor_hosts --list-tasks
-ansible-playbook -i inventory.yaml os_setup.yaml --vault-password-file ~/ansible_key --tags cadvisor --limit cadvisor_hosts --check
-ansible-playbook -i inventory.yaml os_setup.yaml --vault-password-file ~/ansible_key --tags cadvisor --limit cadvisor_hosts
+ansible-playbook -i inventory.yaml os_setup.yaml --tags cadvisor --limit cadvisor_hosts --list-tasks
+ansible-playbook -i inventory.yaml os_setup.yaml --tags cadvisor --limit cadvisor_hosts --check
+ansible-playbook -i inventory.yaml os_setup.yaml --tags cadvisor --limit cadvisor_hosts
 ```
 
 ### Prometheus configuration only
@@ -65,9 +65,9 @@ ansible-playbook -i inventory.yaml os_setup.yaml --vault-password-file ~/ansible
 After changing `cadvisor_hosts`, run from `ansible/`:
 
 ```bash
-ansible-playbook -i inventory.yaml deploy_grafana.yaml --vault-password-file ~/ansible_key --tags prometheus_config --limit grafana_host --list-tasks
-ansible-playbook -i inventory.yaml deploy_grafana.yaml --vault-password-file ~/ansible_key --tags prometheus_config --limit grafana_host --check --diff
-ansible-playbook -i inventory.yaml deploy_grafana.yaml --vault-password-file ~/ansible_key --tags prometheus_config --limit grafana_host
+ansible-playbook -i inventory.yaml deploy_grafana.yaml --tags prometheus_config --limit grafana_host --list-tasks
+ansible-playbook -i inventory.yaml deploy_grafana.yaml --tags prometheus_config --limit grafana_host --check --diff
+ansible-playbook -i inventory.yaml deploy_grafana.yaml --tags prometheus_config --limit grafana_host
 ```
 
 This tag selects only configuration inspection, staging, running-version

@@ -29,6 +29,7 @@
     key_usage_critical: true
   register: openbao_ca_csr
   changed_when: false
+  check_mode: false  # writes nothing; later tasks need its output
 
 - name: Issue the CA certificate
   community.crypto.x509_certificate:
@@ -62,6 +63,7 @@
     extended_key_usage: [serverAuth]
   register: openbao_server_csr
   changed_when: false
+  check_mode: false  # writes nothing; later tasks need its output
 
 - name: Issue the server certificate
   community.crypto.x509_certificate:
