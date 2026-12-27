@@ -103,25 +103,25 @@ any seal key change, and occasionally to check the kit is still readable.
 
 ## Rebuild when OpenBAO is unavailable
 
-The OpenBAO playbooks need four values that live in OpenBAO itself. Keep an encrypted copy
-with the offline recovery kit. Create it once, from a checkout that has
-`vars_plugins/openbao.py`, then move it off `mgmt`. Choose a **new** password and store it
-with the kit. Don't use the old `ansible_key`, which is due to be destroyed.
+The OpenBAO playbooks need four settings that live in OpenBAO itself, under
+`homelab/ansible/site`. Keep a copy with the recovery kit, in a password manager you can
+reach while the homelab is down, and update it if one changes:
 
-```bash
-ansible localhost -i inventory.yaml --playbook-dir . -m ansible.builtin.copy \
-  -a "{\"dest\": \"/dev/shm/openbao-bootstrap.json\", \"mode\": \"0600\", \"content\": \"{{ {'internal_domain': internal_domain, 'docker_user': docker_user, 'timezone': timezone, 'ntp_server': ntp_server} | to_json }}\"}" &&
-ansible-vault encrypt /dev/shm/openbao-bootstrap.json
+```json
+{"internal_domain": "example.home", "docker_user": "...", "timezone": "Region/City", "ntp_server": "..."}
 ```
 
-To use it:
+To rebuild, save it on `mgmt` as `/dev/shm/openbao-bootstrap.json` (held in memory), then:
 
 ```bash
+# New VM only
+HOMELAB_BAO=off ansible-playbook -i inventory.yaml os_setup.yaml \
+  -e os_setup_hosts=openbao_host --limit openbao_host -e @/dev/shm/openbao-bootstrap.json
+
 HOMELAB_BAO=off ansible-playbook -i inventory.yaml deploy_openbao.yaml \
-  -e @/path/to/openbao-bootstrap.json --ask-vault-pass
+  -e @/dev/shm/openbao-bootstrap.json
+rm /dev/shm/openbao-bootstrap.json
 ```
-
-Run `os_setup.yaml -e os_setup_hosts=openbao_host` the same way first if the VM is new.
 
 ## Restore a snapshot
 
