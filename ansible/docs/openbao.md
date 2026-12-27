@@ -40,10 +40,11 @@ Shows the offline recovery kit, then sets the admin password. Store the kit away
 
 ## Policies, AppRoles and snapshots
 
-Asks for the admin password:
+Asks for the admin password. `HOMELAB_BAO=off` is needed because this is what creates the
+credentials that playbooks normally load secrets with:
 
 ```bash
-ansible-playbook -i inventory.yaml deploy_openbao.yaml --tags openbao_config
+HOMELAB_BAO=off ansible-playbook -i inventory.yaml deploy_openbao.yaml --tags openbao_config
 ```
 
 To replace a lost or exposed Ansible credential:
@@ -88,8 +89,14 @@ It unseals itself using the key on its own 1 GB disk.
    sudo docker restart openbao
    ```
 
-PBS restores never include the key disk. Add a blank 1 GB `scsi1` (`backup=0`), format it
-with `mkfs.ext4 -L openbao-seal`, mount it, then do step 3.
+PBS restores never include the key disk. Add a blank 1 GB `scsi1` (`backup=0`) to the VM,
+prepare it, then do step 3:
+
+```bash
+sudo mkfs.ext4 -L openbao-seal /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1
+sudo mount /mnt/openbao-seal
+sudo install -d -o openbao -g openbao -m 0500 /mnt/openbao-seal/keys
+```
 
 ## Prove the backups work
 

@@ -48,6 +48,22 @@ if [[ "$CREATE_AGENT" == false ]]; then
       exit 1
     fi
   done
+
+  # These settings must outlive this run: without them, the next playbook would connect
+  # as virtuajimmy again and recreate the account.
+  for setting in 'os_configure_manage_agent_user: *false' 'ansible_user:' 'ansible_ssh_private_key_file:'; do
+    found=false
+    for role in "${ROLES[@]}"; do
+      if grep -rqsE "^${setting}" "$ANSIBLE_DIR/group_vars/$role" "$ANSIBLE_DIR/group_vars/$role.yaml"; then
+        found=true
+      fi
+    done
+    if [[ "$found" == false ]]; then
+      echo "ERROR: group_vars for ${ROLES[*]} must set '${setting/ \*/ }' to skip the agent user." >&2
+      echo "See ansible/group_vars/openbao_host/vars.yaml for an example." >&2
+      exit 1
+    fi
+  done
 fi
 
 echo

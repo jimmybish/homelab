@@ -2,7 +2,8 @@
 """One-time OpenBAO setup: recovery key, offline kit and the real admin password.
 
 Run as root on the OpenBAO host. Nothing entered or shown here is logged.
-Safe to rerun: the one-time password is only deleted after the last step.
+Safe to rerun at any point: the one-time password is only deleted after the last step,
+and if your own password was already set, a rerun asks for that instead.
 """
 import base64
 import getpass
@@ -25,7 +26,7 @@ PENDING = pathlib.Path("{{ openbao_seal_mount }}/recovery-key.pending")
 MIN_LENGTH = 14
 
 
-def api(method, path, token=None, data=None):
+def api(method, path, token=None, data=None, refused_ok=False):
     request = urllib.request.Request(f"{ADDR}/v1/{path}", method=method)
     if token:
         request.add_header("X-Vault-Token", token)
@@ -35,6 +36,8 @@ def api(method, path, token=None, data=None):
         with urllib.request.urlopen(request, body, timeout=15, context=context) as response:
             raw = response.read()
     except urllib.error.HTTPError as error:
+        if refused_ok and error.code == 400:
+            return None
         detail = "; ".join(json.loads(error.read() or b"{}").get("errors") or [])
         sys.exit(f"OpenBAO refused {method} {path}: HTTP {error.code} {detail}")
     except (urllib.error.URLError, OSError) as error:
@@ -42,8 +45,17 @@ def api(method, path, token=None, data=None):
     return json.loads(raw) if raw else {}
 
 
-def login(password):
-    return api("POST", f"auth/userpass/login/{USER}", data={"password": password})["auth"]["client_token"]
+def login(password, refused_ok=False):
+    result = api("POST", f"auth/userpass/login/{USER}", data={"password": password}, refused_ok=refused_ok)
+    return result["auth"]["client_token"] if result else None
+
+
+def revoke(token):
+    """Best effort: these tokens expire by themselves within the hour."""
+    try:
+        api("POST", "auth/token/revoke-self", token)
+    except SystemExit as error:
+        print(f"Couldn't revoke a temporary token; it expires within an hour. {error}")
 
 
 def recovery_key(token):
@@ -73,25 +85,35 @@ def new_password():
             return first
 
 
+def show_kit(key):
+    print("\n=== Offline recovery kit: save this now, not on mgmt and not in PBS ===\n")
+    print(f"Seal key ID:           {SEAL_KEY_ID}")
+    print(f"Seal key (base64):     {base64.b64encode(SEAL_KEY.read_bytes()).decode()}")
+    print(f"Recovery key (base64): {key}")
+    print(f"\nCA certificate:\n{pathlib.Path(CA).read_text()}")
+    if input("Type SAVED once these are stored offline: ").strip() != "SAVED":
+        sys.exit("Stopped. Rerun this command to see the kit again.")
+
+
 def main():
     if os.geteuid() != 0:
         sys.exit("Run this with sudo.")
     if not BOOTSTRAP.exists():
         sys.exit("First login is already complete.")
 
-    token = login(BOOTSTRAP.read_text())  # exact contents, as self-init read them
-    print("\n=== Offline recovery kit: save this now, not on mgmt and not in PBS ===\n")
-    print(f"Seal key ID:           {SEAL_KEY_ID}")
-    print(f"Seal key (base64):     {base64.b64encode(SEAL_KEY.read_bytes()).decode()}")
-    print(f"Recovery key (base64): {recovery_key(token)}")
-    print(f"\nCA certificate:\n{pathlib.Path(CA).read_text()}")
-    if input("Type SAVED once these are stored offline: ").strip() != "SAVED":
-        sys.exit("Stopped. Rerun this command to see the kit again.")
-
-    password = new_password()
-    api("POST", f"auth/userpass/users/{USER}/password", token, {"password": password})
-    api("POST", "auth/token/revoke-self", token)
-    api("POST", "auth/token/revoke-self", login(password))
+    token = login(BOOTSTRAP.read_text(), refused_ok=True)  # exact contents, as self-init read them
+    if token:
+        show_kit(recovery_key(token))
+        password = new_password()
+        api("POST", f"auth/userpass/users/{USER}/password", token, {"password": password})
+        revoke(token)
+    else:
+        print("The one-time password no longer works, so an earlier run already set yours.")
+        password = getpass.getpass(f"Your OpenBAO password for '{USER}': ")
+    # Prove the new password works before removing anything.
+    revoke(login(password))
+    if not token and PENDING.exists():
+        show_kit(PENDING.read_text().strip())
     PENDING.unlink(missing_ok=True)
     BOOTSTRAP.unlink()
     print("\nDone. The one-time password no longer works. Clear this terminal's scrollback.")
