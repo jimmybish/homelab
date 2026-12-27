@@ -27,7 +27,11 @@ token = json.loads(call("POST", "auth/approle/login", data=CREDENTIALS.read_byte
 try:
     snapshot = call("GET", "sys/storage/raft/snapshot", token)
 finally:
-    call("POST", "auth/token/revoke-self", token, b"")
+    try:
+        call("POST", "auth/token/revoke-self", token, b"")
+    except OSError as error:
+        # It expires by itself. Never lose a good snapshot over this.
+        print(f"Could not revoke the temporary token: {error}")
 if not snapshot.startswith(b"\x1f\x8b"):
     raise SystemExit("OpenBAO returned something that is not a snapshot archive")
 

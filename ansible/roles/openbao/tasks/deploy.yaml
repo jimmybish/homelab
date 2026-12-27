@@ -66,6 +66,14 @@
     group: root
     mode: '0700'
 
+- name: Deploy the snapshot script
+  ansible.builtin.template:
+    src: openbao_snapshot.py.j2
+    dest: /usr/local/sbin/openbao-snapshot
+    owner: root
+    group: root
+    mode: '0700'
+
 - name: Deploy the restore drill
   ansible.builtin.template:
     src: openbao_restore_drill.py.j2

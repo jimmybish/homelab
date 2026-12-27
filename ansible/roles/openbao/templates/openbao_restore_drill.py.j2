@@ -85,7 +85,9 @@ def drill(work, snapshot, key_id, key):
     mounts += ["{{ openbao_config_folder }}:/openbao/config:ro", "{{ openbao_tls_folder }}:/openbao/tls:ro"]
     docker(
         "run", "-d", "--name", NAME, "--log-driver", "none", "--user", f"{UID}:{GID}",
-        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "512m",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ulimit", "core=0",
+        # Equal limits keep the decrypted data from being swapped to disk.
+        "--memory", "512m", "--memory-swap", "512m",
         "-p", f"127.0.0.1:{PORT}:8200", *[arg for mount in mounts for arg in ("-v", mount)],
         "--entrypoint", "/usr/bin/bao", docker("inspect", "-f", "{% raw %}{{.Config.Image}}{% endraw %}", LIVE),
         "server", "-config=/openbao/config",

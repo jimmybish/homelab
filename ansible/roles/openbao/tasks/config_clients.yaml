@@ -88,14 +88,6 @@
     group: root
     mode: '0700'
 
-- name: Deploy the snapshot script
-  ansible.builtin.template:
-    src: openbao_snapshot.py.j2
-    dest: /usr/local/sbin/openbao-snapshot
-    owner: root
-    group: root
-    mode: '0700'
-
 - name: Deploy the snapshot service
   ansible.builtin.copy:
     dest: /etc/systemd/system/openbao-snapshot.service

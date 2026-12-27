@@ -33,7 +33,11 @@ def fetch_token():
         secret = request(f"{config['mount']}/data/{config['path']}/grafana_tokens", token)
         return secret["data"]["data"]["grafana_api_token"]
     finally:
-        request("auth/token/revoke-self", token, b"")
+        try:
+            request("auth/token/revoke-self", token, b"")
+        except OSError as error:
+            # It expires by itself, so this must not stop the server from starting.
+            print(f"grafana-mcp: could not revoke the temporary token: {error}", file=sys.stderr)
 
 
 def main():
