@@ -158,6 +158,8 @@
     force: true
   notify:
     - Start Grafana
+  tags:
+    - alert_rules
 
 - name: Ensure Grafana dashboards provisioning directory exists
   ansible.builtin.file:
@@ -202,10 +204,12 @@
   ansible.builtin.template:
     src: "templates/docker_compose.yaml.j2"
     dest: "{{ grafana_parent_folder }}/docker-compose.yaml"
-    mode: '0644'
+    mode: '0640'
     owner: "{{ docker_user }}"
     group: "{{ docker_user }}"
     force: true
+  no_log: true
+  diff: false
   notify:
     - Start Grafana
 

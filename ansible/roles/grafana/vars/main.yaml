@@ -28,12 +28,16 @@ grafana_loki_data_folder: "{{ grafana_parent_folder }}/loki"
 grafana_prometheus_data_folder: "{{ grafana_parent_folder }}/prometheus"
 grafana_influxdb_data_folder: "{{ grafana_parent_folder }}/influxdb"
 
-# InfluxDB settings (set sensitive values in group_vars with vault encryption:
+# InfluxDB settings (sensitive values live in OpenBAO:
 #   grafana_influxdb_admin_user, grafana_influxdb_admin_password, grafana_influxdb_admin_token)
 grafana_influxdb_org: "homelab"
 grafana_influxdb_bucket: "default"
 grafana_influxdb_proxmox_org: "proxmox"
 grafana_influxdb_proxmox_bucket: "proxmox"
+
+# CA that signed the OpenBAO listener certificate, read on the Ansible controller.
+# The openbao role writes it there (openbao_client_ca_path).
+grafana_openbao_ca_path: "/etc/ssl/homelab/openbao-ca.crt"
 
 # Alerting - webhook integration with N8N
 grafana_alert_webhook_path: "grafana-alerts"
@@ -63,6 +67,10 @@ grafana_alert_nvme_temp_recovery_threshold: 65  # Stay firing until composite dr
 grafana_alert_edgexpert_temp_threshold: 90           # Warn when a package zone exceeds 90°C...
 grafana_alert_edgexpert_temp_for: 5m                 # ...continuously for 5 minutes
 grafana_alert_edgexpert_temp_recovery_threshold: 87  # Stay firing until it drops below 87°C
+# OpenBAO. Five minutes outlasts restarts and the Monday stop-mode VM backup.
+grafana_alert_openbao_down_for: 5m
+grafana_alert_openbao_snapshot_max_age_hours: 26  # Snapshots run daily at 04:15
+grafana_alert_openbao_login_failures: 5           # Alert at this many failures in 10 minutes
 
 # Feature flags (ALL true - grafana has web interface)
 grafana_configure_homepage: true
@@ -73,14 +81,13 @@ grafana_configure_dns: true
 # Copilot / MCP service account automation
 # ---------------------------------------------------------------------------
 # The grafana role can ensure the "Copilot Grafana Admin" service account
-# exists with an Admin token, validate the vaulted token on every deploy, and
-# (when a new token is minted) write it back to the vault var + the VS Code MCP
-# config automatically.
+# exists with an Admin token, validate the stored token on every deploy, and
+# (when a new token is minted) store it in OpenBAO.
 #
 # Bootstrap model: by default the playbook authenticates with the EXISTING
-# vaulted token (grafana_api_token). This validates/ensures on redeploys, where
+# stored token (grafana_api_token). This validates/ensures on redeploys, where
 # the service account + token persist in grafana.db. To self-heal on a brand-new
-# volume (no token yet), set grafana_admin_user/grafana_admin_password (vaulted)
+# volume (no token yet), set grafana_admin_user/grafana_admin_password (OpenBAO)
 # so it can bootstrap via basic auth instead.
 grafana_configure_service_account: true
 grafana_service_account_name: "Copilot Grafana Admin"
@@ -89,17 +96,11 @@ grafana_service_account_token_name: "MGMT - MCP Server"
 
 # Set true to force-mint a fresh token (and write it back) even if the current
 # one is still valid. Normally false: a new token is only created when the
-# vaulted token fails validation.
+# stored token fails validation.
 grafana_rotate_token: false
 
-# Write-back targets for a newly minted token.
-grafana_update_mcp_config: true
-grafana_vault_vars_file: "{{ playbook_dir }}/group_vars/all/vars.yaml"
-grafana_mcp_config_file: "{{ playbook_dir }}/../.vscode/mcp.json"
-grafana_vault_password_file: "{{ lookup('env', 'HOME') }}/ansible_key"
-
 # Optional admin fallback for brand-new-volume bootstrap (leave empty to use the
-# vaulted token only, per the current homelab setup).
+# stored token only, per the current homelab setup).
 grafana_admin_user: ""
 grafana_admin_password: ""
 
@@ -128,10 +129,7 @@ grafana_rotate_plexibot_token: false
 # ---------------------------------------------------------------------------
 # Same model as the Plexibot account: management operations use
 # grafana_api_token; this Viewer token is used only for Prometheus queries by
-# the tronbyt_vllm_thinking poller. Persisted in group_vars/all/vars.yaml via
-# the existing grafana_vault_vars_file, matching the Plexibot/HASS tokens --
-# group_vars are only resolvable for hosts in the group that includes them, and
-# the provisioning run targets grafana_host (docker-1), not tronbyt_host.
+# the tronbyt_vllm_thinking poller. Stored in OpenBAO with the other two.
 grafana_configure_thinking_service_account: true
 grafana_thinking_service_account_name: "Tronbyt vLLM Thinking"
 grafana_thinking_service_account_role: "Viewer"

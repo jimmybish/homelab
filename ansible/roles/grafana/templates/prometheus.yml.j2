@@ -40,3 +40,24 @@ scrape_configs:
         - sparky.{{ internal_domain }}:8888
         labels:
           instance: sparky.{{ internal_domain }}:8888
+{% if groups.get('openbao_host', []) %}
+  # TLS is always verified: without the CA file on the controller this still
+  # renders, but the scrape fails and "OpenBAO Down" fires.
+  - job_name: 'openbao'
+    scheme: https
+    metrics_path: /v1/sys/metrics
+    params:
+      format: ['prometheus']
+{% if grafana_openbao_ca_path is file %}
+    tls_config:
+      ca: |
+{{ lookup('ansible.builtin.file', grafana_openbao_ca_path) | indent(8, first=true) }}
+{% endif %}
+    static_configs:
+{% for host in groups['openbao_host'] %}
+      - targets:
+        - {{ host }}.{{ internal_domain }}:8200
+        labels:
+          instance: {{ host }}.{{ internal_domain }}:8200
+{% endfor %}
+{% endif %}

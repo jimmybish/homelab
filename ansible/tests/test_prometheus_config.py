@@ -130,6 +130,34 @@ class PrometheusConfigTests(unittest.TestCase):
         self.assertEqual(self.final.read_bytes(), self.bind.read_bytes())
         self.assertEqual(self.state()["events"].count("reload"), 2)
 
+    def openbao_job(self, ca_path):
+        for name, update in (
+            ("inventory.yaml", lambda d: d.update(openbao_host={"hosts": {"bao-1": {}}})),
+            ("play.yaml", lambda d: d[0]["vars"].update(grafana_openbao_ca_path=str(ca_path))),
+        ):
+            path = self.root / name
+            data = yaml.safe_load(path.read_text())
+            update(data)
+            path.write_text(yaml.safe_dump(data))
+        result = self.run_play()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        jobs = yaml.safe_load(self.final.read_text())["scrape_configs"]
+        return next(job for job in jobs if job["job_name"] == "openbao")
+
+    def test_openbao_scrape_embeds_the_controller_ca(self):
+        ca = self.root / "ca.crt"
+        ca.write_text("-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----\n")
+        job = self.openbao_job(ca)
+        self.assertEqual(job["scheme"], "https")
+        self.assertEqual(job["tls_config"], {"ca": ca.read_text()})
+        self.assertEqual(job["static_configs"][0]["targets"],
+                         ["bao-1.example.internal:8200"])
+
+    def test_openbao_scrape_never_skips_verification_without_a_ca(self):
+        job = self.openbao_job(self.root / "missing.crt")
+        self.assertEqual(job["scheme"], "https")
+        self.assertNotIn("tls_config", job)
+
 
 if __name__ == "__main__":
     unittest.main()

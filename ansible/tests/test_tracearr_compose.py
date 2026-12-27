@@ -35,7 +35,7 @@ class TracearrComposeTests(unittest.TestCase):
                         == "templates/docker_compose.yaml.j2")
         self.assertEqual(template["dest"],
                          "{{ tracearr_parent_folder }}/docker-compose.yaml")
-        self.assertEqual(template["mode"], "0644")
+        self.assertEqual(template["mode"], "0640")
         compose = [t["community.docker.docker_compose_v2"]
                    for t in tasks + handlers
                    if "community.docker.docker_compose_v2" in t
