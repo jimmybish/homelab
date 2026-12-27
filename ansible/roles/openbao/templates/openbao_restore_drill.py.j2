@@ -6,6 +6,7 @@ held in memory and always removed. The live instance is only read, never changed
 """
 import base64
 import binascii
+import fcntl
 import getpass
 import json
 import os
@@ -13,6 +14,7 @@ import pathlib
 import re
 import secrets
 import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -27,6 +29,8 @@ UID, GID = {{ openbao_uid }}, {{ openbao_gid }}
 USER = "{{ openbao_admin_user }}"
 LIVE = "openbao"
 NAME = "openbao-restore-drill"
+LOCK = "/run/openbao-restore-drill.lock"
+WORK_PREFIX = "openbao-drill-"
 CONTEXT = ssl.create_default_context(cafile="{{ openbao_tls_folder }}/ca.crt")
 
 
@@ -116,16 +120,34 @@ def drill(work, snapshot, key_id, key):
     print(f"Restored AppRoles: {', '.join(roles)}")
 
 
+def clean_up():
+    """Remove everything a drill creates. Only call while holding the lock."""
+    subprocess.run(["docker", "rm", "-f", NAME], capture_output=True, check=False)
+    for work in pathlib.Path("/dev/shm").glob(f"{WORK_PREFIX}*"):
+        shutil.rmtree(work)
+
+
 def main():
     if os.geteuid() != 0:
         sys.exit("Run this with sudo.")
+    # Held until exit, so a second drill can't remove this one's container.
+    lock = open(LOCK, "w", encoding="utf-8")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("A restore drill is already running.")
+    # Clean up after a closed SSH session too: the typed key is in /dev/shm.
+    for number in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(number, lambda *_: sys.exit("Interrupted."))
+    clean_up()  # leftovers from a drill that was killed outright
+
     snapshots = sorted(pathlib.Path("{{ openbao_snapshot_folder }}").glob("openbao-*.snap"))
     if not snapshots:
         sys.exit("No snapshots found.")
     print(f"Testing {snapshots[-1].name}. Nothing you type is stored or logged.")
     key_id, key = ask_seal_key()
     # /dev/shm is memory-backed, so the typed key never reaches a disk.
-    work = pathlib.Path(tempfile.mkdtemp(prefix="openbao-drill-", dir="/dev/shm"))
+    work = pathlib.Path(tempfile.mkdtemp(prefix=WORK_PREFIX, dir="/dev/shm"))
     try:
         drill(work, snapshots[-1], key_id, key)
     except subprocess.CalledProcessError as error:
@@ -133,8 +155,7 @@ def main():
     except (urllib.error.URLError, OSError) as error:
         sys.exit(f"FAILED: {error}")
     finally:
-        subprocess.run(["docker", "rm", "-f", NAME], capture_output=True, check=False)
-        shutil.rmtree(work)
+        clean_up()
     print("\nPASSED: this snapshot restores with your offline kit. The test copy has been removed.")
 
 
