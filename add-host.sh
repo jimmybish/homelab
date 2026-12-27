@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Onboards a new host: adds it to existing inventory.yaml groups, bootstraps
 # the virtuajimmy agent user via the host's original build credentials, then
-# runs os_setup.yaml against it.
+# runs os_setup.yaml against it. The agent user can be skipped for hosts agents
+# must not log in to; Ansible then connects as the build user instead.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,11 +35,28 @@ for role in "${ROLES[@]}"; do
   fi
 done
 
+read -rp "Create the AI agent user (virtuajimmy, passwordless sudo) on this host? [Y/n] " AGENT_INPUT
+case "${AGENT_INPUT:-y}" in
+  [Yy]|[Yy][Ee][Ss]) CREATE_AGENT=true ;;
+  [Nn]|[Nn][Oo]) CREATE_AGENT=false ;;
+  *) echo "Answer y or n." >&2; exit 1 ;;
+esac
+
+if [[ "$CREATE_AGENT" == false ]]; then
+  for role in "${ROLES[@]}"; do
+    if [[ "$role" == "ubuntu" || "$role" == "debian" ]]; then
+      echo "ERROR: hosts in '$role' are managed as virtuajimmy. Use a dedicated group to skip the agent user." >&2
+      exit 1
+    fi
+  done
+fi
+
 echo
 echo "Host:  $HOST"
 echo "User:  $BUILD_USER"
 echo "Key:   $KEY_PATH"
 echo "Roles: ${ROLES[*]}"
+echo "Agent: $CREATE_AGENT"
 read -rp "Proceed with inventory update + os_setup run? [y/N] " CONFIRM
 [[ "$CONFIRM" =~ ^[Yy]$ ]] || { echo "Aborted."; exit 0; }
 
@@ -91,6 +109,29 @@ PYEOF
 done
 
 cd "$ANSIBLE_DIR"
+
+if [[ "$CREATE_AGENT" == false ]]; then
+  SETUP_HOSTS="$(IFS=:; echo "${ROLES[*]}")"
+  BUILD_VARS=(-e ansible_user="$BUILD_USER" -e ansible_ssh_private_key_file="$KEY_PATH")
+
+  echo
+  echo "==> Verifying $BUILD_USER connectivity"
+  ansible "$HOST" -i inventory.yaml -m ping "${BUILD_VARS[@]}" --vault-password-file "$VAULT_KEY"
+
+  echo
+  echo "==> Running os_setup.yaml on $HOST as $BUILD_USER (no agent user)"
+  ansible-playbook -i inventory.yaml os_setup.yaml \
+    --limit "$HOST" \
+    --ask-become-pass \
+    "${BUILD_VARS[@]}" \
+    -e os_setup_hosts="$SETUP_HOSTS" \
+    -e os_configure_manage_agent_user=false \
+    --vault-password-file "$VAULT_KEY"
+
+  echo
+  echo "Onboarding complete for $HOST (agent user not created)."
+  exit 0
+fi
 
 echo
 echo "==> Bootstrapping virtuajimmy agent user on $HOST"

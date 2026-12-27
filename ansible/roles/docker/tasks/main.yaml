@@ -129,7 +129,11 @@
       - docker
       - "{{ docker_user }}"
     append: true
-  loop: "{{ [agent_user, owning_user] | unique }}"
+  # The user module creates missing accounts, so agent_user must be left out on
+  # hosts that opt out of it.
+  loop: >-
+    {{ ([agent_user] if os_configure_manage_agent_user | default(true) | bool else [])
+       | union([owning_user]) }}
   loop_control:
     label: "managed Docker user"
   throttle: 1
