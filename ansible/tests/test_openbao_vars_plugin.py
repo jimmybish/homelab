@@ -10,7 +10,8 @@ import threading
 import unittest
 
 
-PLUGIN = Path(__file__).resolve().parents[1] / "vars_plugins/openbao.py"
+ANSIBLE = Path(__file__).resolve().parents[1]
+PLUGIN = ANSIBLE / "vars_plugins/openbao.py"
 SECRET_ID = "do-not-print-this-secret-id"
 PLAY = """
 - hosts: all
@@ -28,6 +29,24 @@ PLAY = """
         that: domain == 'lan.test'
 """
 
+ROTATE_PLAY = """
+- hosts: h0
+  gather_facts: false
+  tasks:
+    - ansible.builtin.include_tasks: openbao_patch_secret.yaml
+      vars:
+        _openbao_patch_secret: grafana_tokens
+        _openbao_patch_key: grafana_api_token
+        _openbao_patch_value: new-token
+    - ansible.builtin.assert:
+        that: grafana_api_token == 'new-token'
+- hosts: h1:localhost
+  gather_facts: false
+  tasks:
+    - ansible.builtin.assert:
+        that: [grafana_api_token == 'new-token', grafana_thinking_api_token == 'unchanged']
+"""
+
 
 class OpenBaoVarsPluginTests(unittest.TestCase):
     def setUp(self):
@@ -36,6 +55,7 @@ class OpenBaoVarsPluginTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.requests = []
         self.sealed = False
+        self.store_writes = True
         self.secrets = {
             "app": {"braces": "a {{ 1 + 1 }} b\n", "shared": "from OpenBAO"},
             "network": {"domain": "lan.test"},
@@ -45,6 +65,7 @@ class OpenBaoVarsPluginTests(unittest.TestCase):
         class Handler(http.server.BaseHTTPRequestHandler):
             def reply(self, code, body=None):
                 self.send_response(code)
+                self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 if body is not None:
                     self.wfile.write(json.dumps(body).encode())
@@ -59,6 +80,13 @@ class OpenBaoVarsPluginTests(unittest.TestCase):
                     self.reply(200 if accepted else 400, {"auth": {"client_token": "token"}})
                 else:
                     self.reply(204)
+
+            def do_PATCH(self):
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                test.requests.append(self.path)
+                if test.store_writes:
+                    test.secrets[self.path.rsplit("/", 1)[1]].update(data["data"])
+                self.reply(200, {})
 
             def do_GET(self):
                 test.requests.append(self.path)
@@ -156,6 +184,21 @@ class OpenBaoVarsPluginTests(unittest.TestCase):
         self.assertIn("ignoring unexpected key 'ansible_ssh_common_args'", output)
         code, output = self.run_ansible("ansible-playbook", "play.yaml")
         self.assertEqual(code, 0, output)
+
+    def test_rotated_token_reaches_every_host_in_the_same_run(self):
+        self.secrets["grafana_tokens"] = {"grafana_api_token": "old-token", "grafana_thinking_api_token": "unchanged"}
+        shutil.copy(ANSIBLE / "tasks/openbao_patch_secret.yaml", self.root)
+        (self.root / "rotate.yaml").write_text(ROTATE_PLAY)
+        self.config["ca_path"] = "/etc/ssl/certs/ca-certificates.crt"
+        code, output = self.run_ansible("ansible-playbook", "rotate.yaml")
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("new-token", output)
+
+        self.secrets["grafana_tokens"]["grafana_api_token"] = "old-token"
+        self.store_writes = False
+        code, output = self.run_ansible("ansible-playbook", "rotate.yaml")
+        self.assertNotEqual(code, 0)
+        self.assertIn("could not be stored", output)
 
     def test_syntax_check_and_off_switch_need_no_server(self):
         self.assertEqual(self.run_ansible("ansible-playbook", "play.yaml", "--syntax-check")[0], 0)
