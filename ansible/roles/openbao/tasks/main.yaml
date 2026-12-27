@@ -1,10 +1,23 @@
 ---
-- name: Require a host the AI-agent user does not manage
+# Check the host itself: opting out does not remove an account that already exists.
+- name: Look up the AI-agent account on this host
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ agent_user }}"
+    fail_key: false
+  tags: always
+
+- name: Require a host the AI-agent user cannot log in to
   ansible.builtin.assert:
     that:
       - ansible_user != agent_user
       - not (os_configure_manage_agent_user | default(true) | bool)
-    fail_msg: "OpenBAO must run on a host where {{ agent_user }} has no login."
+      - ansible_facts.getent_passwd[agent_user] is none
+    fail_msg: >-
+      OpenBAO must run on a host where {{ agent_user }} has no account. Set
+      os_configure_manage_agent_user to false for this host and remove the account,
+      including /etc/sudoers.d/{{ agent_user }}.
+  tags: always
 
 - name: Prepare OpenBAO storage and unseal key
   ansible.builtin.import_tasks: storage.yaml
