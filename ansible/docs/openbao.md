@@ -38,6 +38,20 @@ ssh -t -i ~/.ssh/bao-1 jimmy@bao-1 sudo openbao-first-login
 Shows the offline recovery kit, then sets the admin password. Store the kit away from
 `mgmt` and PBS. If interrupted, run it again.
 
+### If first login loses the recovery key
+
+OpenBAO shows this key only once, so a crash at the wrong moment can lose it. A new
+instance holds no secrets yet, so start again. **This deletes all OpenBAO data**; never do
+it on an instance that is in use.
+
+```bash
+# On bao-1
+cd /etc/docker-storage/openbao && sudo docker compose down
+sudo sh -c 'rm -rf data/* bootstrap/admin_password /mnt/openbao-seal/recovery-key.*'
+```
+
+Then run the deployment again and repeat the first login.
+
 ## Policies, AppRoles and snapshots
 
 Asks for the admin password. `HOMELAB_BAO=off` is needed because this is what creates the

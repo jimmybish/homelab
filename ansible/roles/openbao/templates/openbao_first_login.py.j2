@@ -24,6 +24,7 @@ SEAL_KEY_ID = "{{ openbao_seal_key_id }}"
 # Kept beside the seal key (more sensitive, same protection) until it is saved.
 PENDING = pathlib.Path("{{ openbao_seal_mount }}/recovery-key.pending")
 MIN_LENGTH = 14
+LOST_KEY = "See 'If first login loses the recovery key' in ansible/docs/openbao.md."
 
 
 def api(method, path, token=None, data=None, refused_ok=False):
@@ -58,20 +59,45 @@ def revoke(token):
         print(f"Couldn't revoke a temporary token; it expires within an hour. {error}")
 
 
+def valid_key(path):
+    try:
+        return len(base64.b64decode(path.read_text().strip(), validate=True)) >= 32
+    except ValueError:
+        return False
+
+
+def pending_key():
+    """The saved recovery key, or None. Exits if it is damaged, since it can't be shown again."""
+    partial = PENDING.with_suffix(".partial")
+    if not PENDING.exists() and partial.exists() and valid_key(partial):
+        partial.rename(PENDING)  # interrupted after writing the whole key
+    if not PENDING.exists():
+        return None
+    if not valid_key(PENDING):
+        sys.exit(f"The saved recovery key in {PENDING} is damaged. {LOST_KEY}")
+    return PENDING.read_text().strip()
+
+
 def recovery_key(token):
-    if PENDING.exists():
-        return PENDING.read_text().strip()
-    result = api("POST", "sys/rotate/recovery/init", token, {"secret_shares": 1, "secret_threshold": 1})
-    keys = (result.get("data") or result).get("keys_base64")
-    if not keys:
-        api("DELETE", "sys/rotate/recovery/init", token)
-        sys.exit("A recovery key already exists, so none was issued. Nothing was changed.")
-    fd = os.open(PENDING, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    saved = pending_key()
+    if saved:
+        return saved
+    # OpenBAO shows this key once. Open the file first so a full or read-only disk fails
+    # before the key is issued, and rename it only when complete.
+    partial = PENDING.with_suffix(".partial")
+    partial.unlink(missing_ok=True)
+    fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
     with os.fdopen(fd, "w") as handle:
+        result = api("POST", "sys/rotate/recovery/init", token, {"secret_shares": 1, "secret_threshold": 1})
+        keys = (result.get("data") or result).get("keys_base64")
+        if not keys:
+            api("DELETE", "sys/rotate/recovery/init", token)
+            sys.exit(f"A recovery key was already issued but isn't saved here. {LOST_KEY}")
         handle.write(keys[0])
         handle.flush()
         os.fsync(handle.fileno())
-    return keys[0]
+    partial.rename(PENDING)
+    return pending_key()
 
 
 def new_password():
@@ -112,8 +138,8 @@ def main():
         password = getpass.getpass(f"Your OpenBAO password for '{USER}': ")
     # Prove the new password works before removing anything.
     revoke(login(password))
-    if not token and PENDING.exists():
-        show_kit(PENDING.read_text().strip())
+    if not token and pending_key():
+        show_kit(pending_key())
     PENDING.unlink(missing_ok=True)
     BOOTSTRAP.unlink()
     print("\nDone. The one-time password no longer works. Clear this terminal's scrollback.")
