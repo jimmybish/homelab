@@ -7,6 +7,12 @@ services:
     container_name: mcp-sonarr
     restart: unless-stopped
     environment:
-      - SONARR_API_KEY={{ sonarr_api_key }}
+      - SONARR_API_KEY_FILE=/run/secrets/sonarr_api_key
       - SONARR_BASE_URL={{ mcp_sonarr_api_base_url }}
+    secrets:
+      - sonarr_api_key
     network_mode: host
+
+secrets:
+  sonarr_api_key:
+    file: "{{ mcp_sonarr_folder }}/secrets/sonarr_api_key"

@@ -1,17 +1,4 @@
 ---
-# 0. Secret Validation
-- name: Require vaulted MCP OPNsense secrets
-  ansible.builtin.assert:
-    that:
-      - mcp_opnsense_api_key | default('') | trim | length > 0
-      - mcp_opnsense_api_secret | default('') | trim | length > 0
-      - mcp_opnsense_auth_token | default('') | trim | length > 0
-    fail_msg: >-
-      Missing vaulted secret(s) in group_vars/all/vars.yaml:
-      mcp_opnsense_api_key, mcp_opnsense_api_secret, mcp_opnsense_auth_token.
-    success_msg: "All mcp-opnsense secrets are present."
-  no_log: true
-
 # 1. Docker Prerequisites
 - name: Ensure docker-compose is installed
   ansible.builtin.package:
@@ -79,6 +66,18 @@
     - "{{ playbook_dir }}/../mcp-server-opnsense/Dockerfile"
   notify:
     - Start mcp_opnsense
+
+- name: Write mcp-opnsense secret files
+  ansible.builtin.include_tasks:
+    file: "{{ playbook_dir }}/tasks/mcp_secret_files.yaml"
+  vars:
+    _mcp_secret_folder: "{{ mcp_opnsense_folder }}"
+    _mcp_secret_uid: "{{ mcp_opnsense_uid }}"
+    _mcp_secret_notify: Start mcp_opnsense
+    _mcp_secret_files:
+      api_key: "{{ mcp_opnsense_api_key }}"
+      api_secret: "{{ mcp_opnsense_api_secret }}"
+      auth_token: "{{ mcp_opnsense_auth_token }}"
 
 - name: Deploy mcp-opnsense docker-compose
   ansible.builtin.template:

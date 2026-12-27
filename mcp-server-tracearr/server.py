@@ -7,8 +7,20 @@ from typing import Any, Optional
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+
+def _secret(name: str) -> str:
+    """Return a secret from the file named by <name>_FILE, or from <name> itself if that is unset."""
+    path = os.environ.get(f"{name}_FILE")
+    if path:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    return os.environ.get(name, "").strip()
+
+
 TRACEARR_BASE_URL = os.environ.get("TRACEARR_BASE_URL", "http://localhost:3001")
-TRACEARR_API_KEY = os.environ["TRACEARR_API_KEY"]
+TRACEARR_API_KEY = _secret("TRACEARR_API_KEY")
+if not TRACEARR_API_KEY:
+    raise RuntimeError("TRACEARR_API_KEY or TRACEARR_API_KEY_FILE is required")
 API_PREFIX = "/api/v1/public"
 
 mcp = FastMCP("Tracearr", host="0.0.0.0", port=8850)

@@ -6,6 +6,9 @@
 mcp_sonarr_version: "latest"
 mcp_sonarr_port: 8851
 
+# Must match the UID in mcp-server-sonarr/Dockerfile
+mcp_sonarr_uid: 8851
+
 # Target API connection (same host as Sonarr)
 mcp_sonarr_api_base_url: "http://localhost:8989"
 

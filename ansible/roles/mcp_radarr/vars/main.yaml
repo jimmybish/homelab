@@ -6,6 +6,9 @@
 mcp_radarr_version: "latest"
 mcp_radarr_port: 8852
 
+# Must match the UID in mcp-server-radarr/Dockerfile
+mcp_radarr_uid: 8852
+
 # Target API connection (same host as Radarr)
 mcp_radarr_api_base_url: "http://localhost:7878"
 

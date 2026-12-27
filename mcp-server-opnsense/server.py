@@ -26,6 +26,16 @@ import httpx
 import uvicorn
 from mcp.server.fastmcp import FastMCP
 
+
+def _secret(name: str) -> str:
+    """Return a secret from the file named by <name>_FILE, or from <name> itself if that is unset."""
+    path = os.environ.get(f"{name}_FILE")
+    if path:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    return os.environ.get(name, "").strip()
+
+
 OPNSENSE_BASE_URL = os.environ.get("OPNSENSE_BASE_URL", "https://192.168.0.1").rstrip("/")
 OPNSENSE_VERIFY_SSL = os.environ.get("OPNSENSE_VERIFY_SSL", "false").lower() in ("true", "1", "yes")
 OPNSENSE_MCP_HOST = os.environ.get("OPNSENSE_MCP_HOST", "127.0.0.1")
@@ -207,10 +217,10 @@ class _BearerAuthMiddleware:
 
 def create_app(auth_token: Optional[str] = None) -> Any:
     """Build the authenticated Streamable HTTP ASGI application (fails closed if token missing)."""
-    token = auth_token if auth_token is not None else os.environ.get("OPNSENSE_MCP_AUTH_TOKEN", "")
+    token = auth_token if auth_token is not None else _secret("OPNSENSE_MCP_AUTH_TOKEN")
     token = token.strip()
     if not token:
-        raise RuntimeError("OPNSENSE_MCP_AUTH_TOKEN environment variable is required")
+        raise RuntimeError("OPNSENSE_MCP_AUTH_TOKEN (or its _FILE variant) is required")
     return _BearerAuthMiddleware(mcp.streamable_http_app(), token)
 
 
@@ -233,10 +243,10 @@ class OPNsenseClient:
 
     @classmethod
     def from_env(cls) -> "OPNsenseClient":
-        api_key = os.environ.get("OPNSENSE_API_KEY", "").strip()
-        api_secret = os.environ.get("OPNSENSE_API_SECRET", "").strip()
+        api_key = _secret("OPNSENSE_API_KEY")
+        api_secret = _secret("OPNSENSE_API_SECRET")
         if not api_key or not api_secret:
-            raise RuntimeError("OPNSENSE_API_KEY and OPNSENSE_API_SECRET environment variables are required")
+            raise RuntimeError("OPNSENSE_API_KEY and OPNSENSE_API_SECRET (or their _FILE variants) are required")
         return cls(
             base_url=os.environ.get("OPNSENSE_BASE_URL", OPNSENSE_BASE_URL),
             api_key=api_key,

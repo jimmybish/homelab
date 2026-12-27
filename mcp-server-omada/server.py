@@ -19,6 +19,16 @@ import httpx
 import uvicorn
 from mcp.server.fastmcp import FastMCP
 
+
+def _secret(name: str) -> str:
+    """Return a secret from the file named by <name>_FILE, or from <name> itself if that is unset."""
+    path = os.environ.get(f"{name}_FILE")
+    if path:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    return os.environ.get(name, "").strip()
+
+
 OMADA_BASE_URL = os.environ.get("OMADA_BASE_URL", "https://localhost:8043").rstrip("/")
 OMADA_SITE_NAME = os.environ.get("OMADA_SITE_NAME", "Home")
 OMADA_VERIFY_SSL = os.environ.get("OMADA_VERIFY_SSL", "false").lower() in ("true", "1", "yes")
@@ -150,10 +160,10 @@ class _BearerAuthMiddleware:
 
 def create_app(auth_token: Optional[str] = None) -> Any:
     """Build the authenticated Streamable HTTP ASGI application (fails closed if token missing)."""
-    token = auth_token if auth_token is not None else os.environ.get("OMADA_MCP_AUTH_TOKEN", "")
+    token = auth_token if auth_token is not None else _secret("OMADA_MCP_AUTH_TOKEN")
     token = token.strip()
     if not token:
-        raise RuntimeError("OMADA_MCP_AUTH_TOKEN environment variable is required")
+        raise RuntimeError("OMADA_MCP_AUTH_TOKEN (or its _FILE variant) is required")
     return _BearerAuthMiddleware(mcp.streamable_http_app(), token)
 
 
@@ -186,10 +196,10 @@ class OmadaClient:
 
     @classmethod
     def from_env(cls) -> "OmadaClient":
-        client_id = os.environ.get("OMADA_CLIENT_ID")
-        client_secret = os.environ.get("OMADA_CLIENT_SECRET")
+        client_id = _secret("OMADA_CLIENT_ID")
+        client_secret = _secret("OMADA_CLIENT_SECRET")
         if not client_id or not client_secret:
-            raise RuntimeError("OMADA_CLIENT_ID and OMADA_CLIENT_SECRET environment variables are required")
+            raise RuntimeError("OMADA_CLIENT_ID and OMADA_CLIENT_SECRET (or their _FILE variants) are required")
         return cls(
             base_url=os.environ.get("OMADA_BASE_URL", OMADA_BASE_URL),
             client_id=client_id,
