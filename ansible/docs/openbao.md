@@ -104,13 +104,13 @@ any seal key change, and occasionally to check the kit is still readable.
 ## Rebuild when OpenBAO is unavailable
 
 The OpenBAO playbooks need four values that live in OpenBAO itself. Keep an encrypted copy
-with the offline recovery kit. Create it once (choose a new password when asked), then move
-it off `mgmt`:
+with the offline recovery kit. Create it once, from a checkout that has
+`vars_plugins/openbao.py`, then move it off `mgmt`. Choose a **new** password and store it
+with the kit. Don't use the old `ansible_key`, which is due to be destroyed.
 
 ```bash
-umask 077
 ansible localhost -i inventory.yaml --playbook-dir . -m ansible.builtin.copy \
-  -a "{\"dest\": \"/dev/shm/openbao-bootstrap.json\", \"mode\": \"0600\", \"content\": \"{{ {'internal_domain': internal_domain, 'docker_user': docker_user, 'timezone': timezone, 'ntp_server': ntp_server} | to_json }}\"}"
+  -a "{\"dest\": \"/dev/shm/openbao-bootstrap.json\", \"mode\": \"0600\", \"content\": \"{{ {'internal_domain': internal_domain, 'docker_user': docker_user, 'timezone': timezone, 'ntp_server': ntp_server} | to_json }}\"}" &&
 ansible-vault encrypt /dev/shm/openbao-bootstrap.json
 ```
 
