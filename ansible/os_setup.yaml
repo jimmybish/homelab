@@ -1,6 +1,7 @@
 ---
-# Hosts outside these groups (e.g. openbao_host) are configured only when named:
-#   ansible-playbook -i inventory.yaml os_setup.yaml -e os_setup_hosts=openbao_host -K
+# Hosts outside these groups (e.g. openbao_host) are configured only when named. Always add
+# --limit, because the spark and linux_desktop plays below run regardless:
+#   ansible-playbook -i inventory.yaml os_setup.yaml -e os_setup_hosts=openbao_host --limit openbao_host -K
 - name: Initial OS Configuration
   hosts: "{{ os_setup_hosts | default('ubuntu:debian') }}:!spark"
   become: true

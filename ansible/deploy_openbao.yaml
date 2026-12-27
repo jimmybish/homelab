@@ -1,7 +1,7 @@
 ---
 # Run by the owner, not agents: this host only accepts the owner's SSH key.
 # Not in master_playbook.yaml for the same reason.
-# Base OS: os_setup.yaml -e os_setup_hosts=openbao_host
+# Base OS: os_setup.yaml -e os_setup_hosts=openbao_host --limit openbao_host
 - name: Install OpenBAO
   hosts: openbao_host
   become: true

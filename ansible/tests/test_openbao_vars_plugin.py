@@ -145,6 +145,18 @@ class OpenBaoVarsPluginTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("'shared' is defined in both app and network", output)
 
+    def test_agent_writable_record_cannot_inject_other_variables(self):
+        self.secrets["grafana_tokens"] = {
+            "grafana_api_token": "token-value", "ansible_ssh_common_args": "-o ProxyCommand=evil", "domain": "evil.test",
+        }
+        code, output = self.run_ansible("ansible-inventory", "--host", "h0", "--playbook-dir", ".")
+        self.assertEqual(code, 0, output)
+        self.assertIn("grafana_api_token", output)
+        self.assertNotIn('"ansible_ssh_common_args"', output)
+        self.assertIn("ignoring unexpected key 'ansible_ssh_common_args'", output)
+        code, output = self.run_ansible("ansible-playbook", "play.yaml")
+        self.assertEqual(code, 0, output)
+
     def test_syntax_check_and_off_switch_need_no_server(self):
         self.assertEqual(self.run_ansible("ansible-playbook", "play.yaml", "--syntax-check")[0], 0)
         self.assertEqual(self.requests, [])

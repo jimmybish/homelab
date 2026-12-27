@@ -273,7 +273,8 @@ sovol_sv08:
 
 # OpenBAO secrets manager. Deliberately outside ubuntu, ubuntu_qemu_guests and
 # cadvisor_hosts: those runs log in as the AI-agent user, which must not have
-# access here. Configure with os_setup.yaml -e os_setup_hosts=openbao_host.
+# access here. Configure with:
+#   os_setup.yaml -e os_setup_hosts=openbao_host --limit openbao_host
 openbao_host:
   hosts:
     bao-1:

@@ -26,7 +26,7 @@ Run everything below from `ansible/`.
 ansible-playbook -i inventory.yaml deploy_openbao.yaml
 ```
 
-Base OS: `os_setup.yaml -e os_setup_hosts=openbao_host`. To upgrade OpenBAO, change
+Base OS: `os_setup.yaml -e os_setup_hosts=openbao_host --limit openbao_host`. To upgrade OpenBAO, change
 `openbao_version` and `openbao_image_digest` together in `roles/openbao/vars/main.yaml`.
 
 ## First login (once)
@@ -58,6 +58,8 @@ To replace a lost or exposed Ansible credential:
 `vars_plugins/openbao.py` loads every key under `homelab/ansible/` once per run, as a
 variable of the same name.
 
+- Only the three Grafana token keys are accepted from `grafana_tokens`, because agents can
+  change that record. Adding another means updating `WRITABLE_KEYS` in the plugin.
 - `group_vars` wins, so a leftover `!vault` value hides the one in OpenBAO.
 - Ad-hoc commands need `--playbook-dir .`; `ansible-inventory` shows placeholders only.
 - `HOMELAB_BAO=off` skips OpenBAO, e.g. to redeploy it while it is down.

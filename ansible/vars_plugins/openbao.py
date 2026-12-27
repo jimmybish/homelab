@@ -30,6 +30,11 @@ from ansible.utils.display import Display
 from ansible.utils.unsafe_proxy import wrap_var
 
 CONFIG_KEYS = ("address", "ca_path", "mount", "path", "role_id", "secret_id")
+# The Ansible AppRole can change these records, so accept only the keys it is meant to
+# change. Otherwise its holder could add ansible_* connection settings to other users' runs.
+WRITABLE_KEYS = {
+    "grafana_tokens": ("grafana_api_token", "grafana_thinking_api_token", "hermes_plexibot_grafana_api_token"),
+}
 SKIP_HINT = "See docs/openbao.md, or set HOMELAB_BAO=off to run without it."
 
 # Cached in the main process before workers fork, so each run loads once.
@@ -96,6 +101,9 @@ def _load():
             # Missing means every version was deleted.
             entry = client.request("GET", f"{mount}/data/{folder}/{name}", missing_ok=True)
             for key, value in ((entry or {}).get("data", {}).get("data") or {}).items():
+                if name in WRITABLE_KEYS and (key not in WRITABLE_KEYS[name] or not isinstance(value, str)):
+                    Display().warning(f"OpenBAO: ignoring unexpected key '{key}' in {folder}/{name}.")
+                    continue
                 if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
                     raise AnsibleError(f"OpenBAO: '{key}' in {folder}/{name} is not a valid variable name.")
                 if key in secrets:
