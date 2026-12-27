@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+"""Save a Raft snapshot, then prune old ones. Contents stay encrypted by the seal key."""
+import json
+import os
+import pathlib
+import ssl
+import time
+import urllib.request
+
+ADDR = os.environ.get("OPENBAO_ADDR", "https://127.0.0.1:{{ openbao_port }}")
+CONTEXT = ssl.create_default_context(cafile="{{ openbao_tls_folder }}/ca.crt")
+CREDENTIALS = pathlib.Path("/etc/openbao-snapshot.json")
+FOLDER = pathlib.Path("{{ openbao_snapshot_folder }}")
+KEEP = {{ openbao_snapshot_keep }}
+
+
+def call(method, path, token=None, data=None):
+    request = urllib.request.Request(f"{ADDR}/v1/{path}", method=method, data=data)
+    if token:
+        request.add_header("X-Vault-Token", token)
+    with urllib.request.urlopen(request, timeout=60, context=CONTEXT) as response:
+        return response.read()
+
+
+os.umask(0o077)
+token = json.loads(call("POST", "auth/approle/login", data=CREDENTIALS.read_bytes()))["auth"]["client_token"]
+try:
+    snapshot = call("GET", "sys/storage/raft/snapshot", token)
+finally:
+    call("POST", "auth/token/revoke-self", token, b"")
+if not snapshot.startswith(b"\x1f\x8b"):
+    raise SystemExit("OpenBAO returned something that is not a snapshot archive")
+
+target = FOLDER / time.strftime("openbao-%Y%m%d-%H%M%S.snap")
+partial = target.with_suffix(".partial")
+partial.write_bytes(snapshot)
+partial.rename(target)
+for old in sorted(FOLDER.glob("openbao-*.snap"))[:-KEEP]:
+    old.unlink()
+print(f"Saved {target} ({len(snapshot)} bytes)")

@@ -288,3 +288,16 @@
   tags:
     - homepage
     - homepage_config
+
+- name: "Homepage config: OpenBAO"
+  ansible.builtin.include_tasks:
+    file: homepage_add_service.yaml
+  vars:
+    _homepage_service_name: OpenBAO
+    _homepage_marker: openbao service
+    _homepage_template: openbao_service.yaml.j2
+    _homepage_insertafter: "^- Infra:"
+  when: openbao_configure_homepage | default(true)
+  tags:
+    - homepage
+    - homepage_config

@@ -1,0 +1,101 @@
+#!/usr/bin/python3
+"""One-time OpenBAO setup: recovery key, offline kit and the real admin password.
+
+Run as root on the OpenBAO host. Nothing entered or shown here is logged.
+Safe to rerun: the one-time password is only deleted after the last step.
+"""
+import base64
+import getpass
+import json
+import os
+import pathlib
+import ssl
+import sys
+import urllib.error
+import urllib.request
+
+ADDR = os.environ.get("OPENBAO_ADDR", "https://127.0.0.1:{{ openbao_port }}")
+CA = "{{ openbao_tls_folder }}/ca.crt"
+USER = "{{ openbao_admin_user }}"
+BOOTSTRAP = pathlib.Path("{{ openbao_bootstrap_folder }}/admin_password")
+SEAL_KEY = pathlib.Path("{{ openbao_seal_folder }}/{{ openbao_seal_key_file }}")
+SEAL_KEY_ID = "{{ openbao_seal_key_id }}"
+# Kept beside the seal key (more sensitive, same protection) until it is saved.
+PENDING = pathlib.Path("{{ openbao_seal_mount }}/recovery-key.pending")
+MIN_LENGTH = 14
+
+
+def api(method, path, token=None, data=None):
+    request = urllib.request.Request(f"{ADDR}/v1/{path}", method=method)
+    if token:
+        request.add_header("X-Vault-Token", token)
+    body = json.dumps(data).encode() if data is not None else None
+    context = ssl.create_default_context(cafile=CA)
+    try:
+        with urllib.request.urlopen(request, body, timeout=15, context=context) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as error:
+        detail = "; ".join(json.loads(error.read() or b"{}").get("errors") or [])
+        sys.exit(f"OpenBAO refused {method} {path}: HTTP {error.code} {detail}")
+    except (urllib.error.URLError, OSError) as error:
+        sys.exit(f"Cannot reach OpenBAO at {ADDR}: {error}")
+    return json.loads(raw) if raw else {}
+
+
+def login(password):
+    return api("POST", f"auth/userpass/login/{USER}", data={"password": password})["auth"]["client_token"]
+
+
+def recovery_key(token):
+    if PENDING.exists():
+        return PENDING.read_text().strip()
+    result = api("POST", "sys/rotate/recovery/init", token, {"secret_shares": 1, "secret_threshold": 1})
+    keys = (result.get("data") or result).get("keys_base64")
+    if not keys:
+        api("DELETE", "sys/rotate/recovery/init", token)
+        sys.exit("A recovery key already exists, so none was issued. Nothing was changed.")
+    fd = os.open(PENDING, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(keys[0])
+        handle.flush()
+        os.fsync(handle.fileno())
+    return keys[0]
+
+
+def new_password():
+    while True:
+        first = getpass.getpass(f"New password for '{USER}' (min {MIN_LENGTH} characters): ")
+        if len(first) < MIN_LENGTH:
+            print("Too short.")
+        elif first != getpass.getpass("Repeat it: "):
+            print("They don't match.")
+        else:
+            return first
+
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit("Run this with sudo.")
+    if not BOOTSTRAP.exists():
+        sys.exit("First login is already complete.")
+
+    token = login(BOOTSTRAP.read_text())  # exact contents, as self-init read them
+    print("\n=== Offline recovery kit: save this now, not on mgmt and not in PBS ===\n")
+    print(f"Seal key ID:           {SEAL_KEY_ID}")
+    print(f"Seal key (base64):     {base64.b64encode(SEAL_KEY.read_bytes()).decode()}")
+    print(f"Recovery key (base64): {recovery_key(token)}")
+    print(f"\nCA certificate:\n{pathlib.Path(CA).read_text()}")
+    if input("Type SAVED once these are stored offline: ").strip() != "SAVED":
+        sys.exit("Stopped. Rerun this command to see the kit again.")
+
+    password = new_password()
+    api("POST", f"auth/userpass/users/{USER}/password", token, {"password": password})
+    api("POST", "auth/token/revoke-self", token)
+    api("POST", "auth/token/revoke-self", login(password))
+    PENDING.unlink(missing_ok=True)
+    BOOTSTRAP.unlink()
+    print("\nDone. The one-time password no longer works. Clear this terminal's scrollback.")
+
+
+if __name__ == "__main__":
+    main()

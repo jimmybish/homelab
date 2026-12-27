@@ -1,0 +1,85 @@
+# {{ ansible_managed }}
+ui            = true
+api_addr      = "{{ openbao_api_url }}"
+cluster_addr  = "https://127.0.0.1:{{ openbao_cluster_port }}"
+
+storage "raft" {
+  path    = "/openbao/data"
+  node_id = "{{ inventory_hostname }}"
+}
+
+listener "tcp" {
+  address         = "0.0.0.0:{{ openbao_port }}"
+  cluster_address = "127.0.0.1:{{ openbao_cluster_port }}"
+  tls_cert_file   = "/openbao/tls/server.crt"
+  tls_key_file    = "/openbao/tls/server.key"
+  tls_min_version = "tls12"
+
+  # Only the hosts allowed by UFW can reach this port.
+  telemetry {
+    unauthenticated_metrics_access = true
+  }
+}
+
+telemetry {
+  prometheus_retention_time = "24h"
+  disable_hostname          = true
+}
+
+seal "static" {
+  current_key_id = "{{ openbao_seal_key_id }}"
+  current_key    = "file:///openbao/seal/{{ openbao_seal_key_file }}"
+}
+
+# OpenBAO refuses requests when no audit device can be written, so keep two.
+audit "file" "file" {
+  options {
+    file_path = "/openbao/audit/audit.log"
+  }
+}
+
+audit "file" "stdout" {
+  options {
+    file_path = "stdout"
+  }
+}
+
+# Runs once, on an empty data folder. Creates the only admin login with a one-time
+# password that openbao-first-login replaces.
+initialize "bootstrap" {
+  request "enable-userpass" {
+    operation = "update"
+    path      = "sys/auth/userpass"
+    data = {
+      type        = "userpass"
+      description = "Human administrators"
+    }
+  }
+
+  request "create-admin-policy" {
+    operation = "update"
+    path      = "sys/policies/acl/admin"
+    data = {
+      policy = <<EOT
+path "*" {
+  capabilities = ["create", "read", "update", "patch", "delete", "list", "scan", "sudo"]
+}
+EOT
+    }
+  }
+
+  request "create-admin-user" {
+    operation = "update"
+    path      = "auth/userpass/users/{{ openbao_admin_user }}"
+    data = {
+      password = {
+        eval_type   = "string"
+        eval_source = "file"
+        path        = "/openbao/bootstrap/admin_password"
+      }
+      token_policies = ["admin"]
+      token_ttl      = "1h"
+      token_max_ttl  = "8h"
+    }
+  }
+}

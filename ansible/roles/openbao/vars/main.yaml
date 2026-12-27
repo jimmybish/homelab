@@ -1,0 +1,79 @@
+---
+# Research notes - OpenBAO (secrets manager, open-source Vault fork)
+# Docs: https://openbao.org/docs/  Image: https://hub.docker.com/r/openbao/openbao
+# Single Raft node on its own VM. Services only read it at deploy time.
+# Last Updated: 2026-12-26
+
+# Pinned by digest: update both values together, after reading the release notes.
+openbao_version: "2.7.4"
+openbao_image_digest: "sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908"
+
+openbao_port: 8200
+openbao_cluster_port: 8201
+openbao_api_url: "https://{{ inventory_hostname }}:{{ openbao_port }}"
+openbao_local_url: "https://127.0.0.1:{{ openbao_port }}"
+
+# Dedicated account. The image default (100:1000) maps to unrelated host users.
+openbao_uid: 8200
+openbao_gid: 8200
+
+openbao_folder: "{{ docker_storage_folder }}/openbao"
+openbao_config_folder: "{{ openbao_folder }}/config"
+openbao_tls_folder: "{{ openbao_folder }}/tls"
+openbao_data_folder: "{{ openbao_folder }}/data"
+openbao_audit_folder: "{{ openbao_folder }}/audit"
+openbao_bootstrap_folder: "{{ openbao_folder }}/bootstrap"
+openbao_snapshot_folder: "/var/backups/openbao"
+openbao_snapshot_keep: 14
+openbao_drill_port: 18201
+
+# Private CA. The key never leaves this host and is never mounted in the container.
+openbao_ca_folder: "/etc/openbao-ca"
+openbao_client_ca_path: "/etc/ssl/homelab/openbao-ca.crt"
+
+# Auto-unseal key on its own disk (Proxmox scsi1, backup=0), so PBS backups of the
+# data never contain the key. Losing it without the offline copy loses every secret.
+openbao_seal_device: "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1"
+openbao_seal_mount: "/mnt/openbao-seal"
+openbao_seal_folder: "{{ openbao_seal_mount }}/keys"
+openbao_seal_key_id: "20261226-1"
+openbao_seal_key_file: "unseal-{{ openbao_seal_key_id }}.key"
+
+openbao_admin_user: "{{ owning_user }}"
+openbao_kv_mount: "homelab"
+openbao_kv_ansible_path: "ansible"
+
+# Accounts on mgmt that run Ansible; each gets its own revocable AppRole.
+openbao_ansible_users:
+  - "{{ owning_user }}"
+  - "{{ agent_user }}"
+
+# Hosts allowed to reach the API: Ansible controller, reverse proxy, Prometheus.
+openbao_client_hosts:
+  - "{{ groups['mgmt_hosts'][0] }}"
+  - "{{ groups['proxy_host'][0] }}"
+  - "{{ groups['grafana_host'][0] }}"
+
+# The shared DNS tasks still target the retired pfSense API. The alias is created
+# in OPNsense until they are migrated.
+openbao_configure_dns: false
+openbao_configure_proxy: true
+openbao_configure_homepage: true
+
+# Least-privilege policies. Ansible may read deploy secrets, and change only the
+# Grafana tokens that the grafana role mints.
+openbao_policies:
+  ansible: |
+    path "{{ openbao_kv_mount }}/metadata/{{ openbao_kv_ansible_path }}/*" {
+      capabilities = ["list"]
+    }
+    path "{{ openbao_kv_mount }}/data/{{ openbao_kv_ansible_path }}/*" {
+      capabilities = ["read"]
+    }
+    path "{{ openbao_kv_mount }}/data/{{ openbao_kv_ansible_path }}/grafana_tokens" {
+      capabilities = ["read", "patch"]
+    }
+  snapshot: |
+    path "sys/storage/raft/snapshot" {
+      capabilities = ["read"]
+    }

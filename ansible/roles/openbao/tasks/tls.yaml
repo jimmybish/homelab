@@ -1,0 +1,109 @@
+---
+- name: Install the certificate library for Ansible
+  ansible.builtin.apt:
+    name: python3-cryptography
+    state: present
+
+- name: Create the CA directory
+  ansible.builtin.file:
+    path: "{{ openbao_ca_folder }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Generate the CA key
+  community.crypto.openssl_privatekey:
+    path: "{{ openbao_ca_folder }}/ca.key"
+    type: ECC
+    curve: secp384r1
+    mode: '0400'
+
+- name: Describe the CA certificate
+  community.crypto.openssl_csr_pipe:
+    privatekey_path: "{{ openbao_ca_folder }}/ca.key"
+    common_name: Homelab OpenBAO CA
+    basic_constraints: ["CA:TRUE", "pathlen:0"]
+    basic_constraints_critical: true
+    key_usage: [keyCertSign, cRLSign]
+    key_usage_critical: true
+  register: openbao_ca_csr
+  changed_when: false
+
+- name: Issue the CA certificate
+  community.crypto.x509_certificate:
+    path: "{{ openbao_ca_folder }}/ca.crt"
+    provider: selfsigned
+    privatekey_path: "{{ openbao_ca_folder }}/ca.key"
+    csr_content: "{{ openbao_ca_csr.csr }}"
+    selfsigned_not_after: +3650d
+    mode: '0444'
+
+- name: Generate the server key
+  community.crypto.openssl_privatekey:
+    path: "{{ openbao_tls_folder }}/server.key"
+    type: ECC
+    curve: secp256r1
+    owner: openbao
+    group: openbao
+    mode: '0400'
+  notify: Restart OpenBAO
+
+- name: Describe the server certificate
+  community.crypto.openssl_csr_pipe:
+    privatekey_path: "{{ openbao_tls_folder }}/server.key"
+    common_name: "{{ inventory_hostname }}"
+    subject_alt_name:
+      - "DNS:{{ inventory_hostname }}"
+      - "DNS:{{ inventory_hostname }}.{{ internal_domain }}"
+      - "DNS:localhost"
+      - "IP:{{ ansible_default_ipv4.address }}"
+      - "IP:127.0.0.1"
+    extended_key_usage: [serverAuth]
+  register: openbao_server_csr
+  changed_when: false
+
+- name: Issue the server certificate
+  community.crypto.x509_certificate:
+    path: "{{ openbao_tls_folder }}/server.crt"
+    provider: ownca
+    csr_content: "{{ openbao_server_csr.csr }}"
+    ownca_path: "{{ openbao_ca_folder }}/ca.crt"
+    ownca_privatekey_path: "{{ openbao_ca_folder }}/ca.key"
+    ownca_not_after: +1825d
+    owner: openbao
+    group: openbao
+    mode: '0444'
+  notify: Restart OpenBAO
+
+- name: Publish the CA certificate to OpenBAO
+  ansible.builtin.copy:
+    src: "{{ openbao_ca_folder }}/ca.crt"
+    dest: "{{ openbao_tls_folder }}/ca.crt"
+    remote_src: true
+    owner: openbao
+    group: openbao
+    mode: '0444'
+
+- name: Read the public CA certificate
+  ansible.builtin.slurp:
+    src: "{{ openbao_ca_folder }}/ca.crt"
+  register: openbao_ca_cert
+
+- name: Create the client CA directory on the Ansible controller
+  ansible.builtin.file:
+    path: "{{ openbao_client_ca_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  delegate_to: "{{ groups['mgmt_hosts'][0] }}"
+
+- name: Install the CA certificate on the Ansible controller
+  ansible.builtin.copy:
+    content: "{{ openbao_ca_cert.content | b64decode }}"
+    dest: "{{ openbao_client_ca_path }}"
+    owner: root
+    group: root
+    mode: '0444'
+  delegate_to: "{{ groups['mgmt_hosts'][0] }}"

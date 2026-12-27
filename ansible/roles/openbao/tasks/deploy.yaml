@@ -1,0 +1,108 @@
+---
+- name: Read client host addresses
+  ansible.builtin.setup:
+    gather_subset: [network]
+  delegate_to: "{{ item }}"
+  delegate_facts: true
+  become: false
+  loop: "{{ openbao_client_hosts | unique }}"
+  when: hostvars[item]['ansible_default_ipv4'] is not defined
+  tags:
+    - openbao_config
+
+- name: Allow the OpenBAO API only from its client hosts
+  community.general.ufw:
+    rule: allow
+    from_ip: "{{ hostvars[item]['ansible_default_ipv4']['address'] }}"
+    port: "{{ openbao_port }}"
+    proto: tcp
+    comment: "OpenBAO API ({{ item }})"
+  loop: "{{ openbao_client_hosts | unique }}"
+
+- name: Deploy the OpenBAO server configuration
+  ansible.builtin.template:
+    src: openbao.hcl.j2
+    dest: "{{ openbao_config_folder }}/openbao.hcl"
+    owner: openbao
+    group: openbao
+    mode: '0400'
+  notify: Restart OpenBAO
+
+- name: Deploy OpenBAO docker-compose
+  ansible.builtin.template:
+    src: docker_compose.yaml.j2
+    dest: "{{ openbao_folder }}/docker-compose.yaml"
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Rotate the OpenBAO audit log
+  ansible.builtin.copy:
+    dest: /etc/logrotate.d/openbao
+    content: |
+      {{ openbao_audit_folder }}/audit.log {
+          su openbao openbao
+          weekly
+          maxsize 100M
+          rotate 26
+          compress
+          delaycompress
+          missingok
+          notifempty
+          create 0600 openbao openbao
+          postrotate
+              /usr/bin/docker kill --signal=HUP openbao >/dev/null 2>&1 || true
+          endscript
+      }
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Deploy the first login helper
+  ansible.builtin.template:
+    src: openbao_first_login.py.j2
+    dest: /usr/local/sbin/openbao-first-login
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Deploy the restore drill
+  ansible.builtin.template:
+    src: openbao_restore_drill.py.j2
+    dest: /usr/local/sbin/openbao-restore-drill
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Start OpenBAO
+  community.docker.docker_compose_v2:
+    project_src: "{{ openbao_folder }}"
+    state: present
+    remove_orphans: true
+    # A restart before this completes could interrupt the one-time initialisation.
+    wait: true
+    wait_timeout: 120
+
+- name: Apply pending OpenBAO restarts
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for OpenBAO to be initialised and unsealed
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/sys/health"
+    ca_path: "{{ openbao_tls_folder }}/ca.crt"
+    status_code: 200
+  register: openbao_health
+  retries: 15
+  delay: 2
+  until: openbao_health.status == 200
+  when: not ansible_check_mode
+
+- name: Check whether first login is still needed
+  ansible.builtin.stat:
+    path: "{{ openbao_bootstrap_folder }}/admin_password"
+  register: openbao_bootstrap_password
+
+- name: Report the first login step
+  ansible.builtin.debug:
+    msg: "Run 'sudo openbao-first-login' on {{ inventory_hostname }} to save the recovery kit and set the admin password."
+  when: openbao_bootstrap_password.stat.exists

@@ -1,0 +1,143 @@
+---
+# Delete a credentials file and rerun to replace it.
+- name: Check for Ansible credentials on the controller
+  ansible.builtin.stat:
+    path: "/home/{{ item }}/.config/homelab/bao.json"
+  delegate_to: "{{ groups['mgmt_hosts'][0] }}"
+  loop: "{{ openbao_ansible_users | unique }}"
+  register: openbao_client_files
+
+- name: Issue Ansible credentials
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/auth/approle/role/ansible-{{ item.item }}/secret-id"
+    method: POST
+  loop: "{{ openbao_client_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not item.stat.exists
+  register: openbao_client_secrets
+  changed_when: true
+  no_log: true
+
+- name: Create the Ansible credentials directory
+  ansible.builtin.file:
+    path: "/home/{{ item }}/.config/homelab"
+    state: directory
+    owner: "{{ item }}"
+    group: "{{ item }}"
+    mode: '0700'
+  delegate_to: "{{ groups['mgmt_hosts'][0] }}"
+  loop: "{{ openbao_ansible_users | unique }}"
+
+- name: Write Ansible credentials on the controller
+  ansible.builtin.copy:
+    content: "{{ credentials | to_nice_json }}\n"
+    dest: "/home/{{ item.item.item }}/.config/homelab/bao.json"
+    owner: "{{ item.item.item }}"
+    group: "{{ item.item.item }}"
+    mode: '0600'
+  vars:
+    credentials:
+      address: "{{ openbao_api_url }}"
+      ca_path: "{{ openbao_client_ca_path }}"
+      mount: "{{ openbao_kv_mount }}"
+      path: "{{ openbao_kv_ansible_path }}"
+      role_id: >-
+        {{ (openbao_role_ids.results | selectattr('item.name', 'equalto', 'ansible-' ~ item.item.item) | first).json.data.role_id }}
+      secret_id: "{{ item.json.data.secret_id }}"
+  delegate_to: "{{ groups['mgmt_hosts'][0] }}"
+  loop: "{{ openbao_client_secrets.results }}"
+  loop_control:
+    label: "{{ item.item.item }}"
+  when: item is not skipped
+  no_log: true
+  diff: false
+
+- name: Check for snapshot credentials
+  ansible.builtin.stat:
+    path: /etc/openbao-snapshot.json
+  register: openbao_snapshot_file
+
+- name: Issue snapshot credentials
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/auth/approle/role/snapshot/secret-id"
+    method: POST
+  when: not openbao_snapshot_file.stat.exists
+  register: openbao_snapshot_secret
+  changed_when: true
+  no_log: true
+
+- name: Write snapshot credentials
+  ansible.builtin.copy:
+    content: "{{ {'role_id': role_id, 'secret_id': openbao_snapshot_secret.json.data.secret_id} | to_json }}"
+    dest: /etc/openbao-snapshot.json
+    owner: root
+    group: root
+    mode: '0400'
+  vars:
+    role_id: "{{ (openbao_role_ids.results | selectattr('item.name', 'equalto', 'snapshot') | first).json.data.role_id }}"
+  when: openbao_snapshot_secret is not skipped
+  no_log: true
+  diff: false
+
+- name: Create the snapshot directory
+  ansible.builtin.file:
+    path: "{{ openbao_snapshot_folder }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Deploy the snapshot script
+  ansible.builtin.template:
+    src: openbao_snapshot.py.j2
+    dest: /usr/local/sbin/openbao-snapshot
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Deploy the snapshot service
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/openbao-snapshot.service
+    content: |
+      [Unit]
+      Description=OpenBAO Raft snapshot
+      After=docker.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/openbao-snapshot
+    owner: root
+    group: root
+    mode: '0644'
+
+# Before the 05:00 PBS backup, which carries the snapshots off this VM.
+- name: Deploy the snapshot timer
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/openbao-snapshot.timer
+    content: |
+      [Unit]
+      Description=Daily OpenBAO Raft snapshot
+
+      [Timer]
+      OnCalendar=*-*-* 04:15:00
+      Persistent=true
+
+      [Install]
+      WantedBy=timers.target
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Enable the snapshot timer
+  ansible.builtin.systemd_service:
+    name: openbao-snapshot.timer
+    daemon_reload: true
+    enabled: true
+    state: started
+
+- name: Take the first snapshot
+  ansible.builtin.systemd_service:
+    name: openbao-snapshot.service
+    state: started
+  when: not openbao_snapshot_file.stat.exists

@@ -1,0 +1,49 @@
+services:
+  openbao:
+    image: docker.io/openbao/openbao:{{ openbao_version }}@{{ openbao_image_digest }}
+    container_name: openbao
+    restart: unless-stopped
+    init: true
+    # The image entrypoint adds dev-mode flags and changes file ownership.
+    entrypoint: ["/usr/bin/bao", "server", "-config=/openbao/config"]
+    command: []
+    user: "{{ openbao_uid }}:{{ openbao_gid }}"
+    # Host networking keeps the port behind UFW; published ports bypass it.
+    network_mode: host
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      core: 0
+    # Equal limits stop secrets in memory being swapped to disk.
+    mem_limit: 1g
+    memswap_limit: 1g
+    environment:
+      - BAO_ADDR=https://127.0.0.1:{{ openbao_port }}
+      - BAO_CACERT=/openbao/tls/ca.crt
+    tmpfs:
+      - /tmp
+    volumes:
+{% for source, target, read_only in [
+  (openbao_config_folder, '/openbao/config', true),
+  (openbao_tls_folder, '/openbao/tls', true),
+  (openbao_seal_folder, '/openbao/seal', true),
+  (openbao_bootstrap_folder, '/openbao/bootstrap', true),
+  (openbao_data_folder, '/openbao/data', false),
+  (openbao_audit_folder, '/openbao/audit', false),
+] %}
+      - type: bind
+        source: {{ source }}
+        target: {{ target }}
+        read_only: {{ read_only | lower }}
+        bind:
+          create_host_path: false
+{% endfor %}
+    healthcheck:
+      test: ["CMD", "/usr/bin/bao", "status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

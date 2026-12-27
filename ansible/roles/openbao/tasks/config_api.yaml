@@ -1,0 +1,116 @@
+---
+- name: List secrets engines
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/sys/mounts"
+  register: openbao_mounts
+  no_log: true
+
+- name: Enable the KV v2 store
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/sys/mounts/{{ openbao_kv_mount }}"
+    method: POST
+    body:
+      type: kv
+      description: Homelab secrets
+      options:
+        version: "2"
+    status_code: 204
+  when: (openbao_kv_mount ~ '/') not in openbao_mounts.json.data
+  changed_when: true
+  no_log: true
+
+- name: List auth methods
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/sys/auth"
+  register: openbao_auth_methods
+  no_log: true
+
+- name: Enable AppRole logins
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/sys/auth/approle"
+    method: POST
+    body:
+      type: approle
+      description: Automation
+    status_code: 204
+  when: "'approle/' not in openbao_auth_methods.json.data"
+  changed_when: true
+  no_log: true
+
+- name: Read current policies
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/sys/policies/acl/{{ item.key }}"
+    status_code: [200, 404]
+  loop: "{{ openbao_policies | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: openbao_current_policies
+  no_log: true
+
+- name: Apply changed policies
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/sys/policies/acl/{{ item.item.key }}"
+    method: POST
+    body:
+      policy: "{{ item.item.value }}"
+    status_code: 204
+  loop: "{{ openbao_current_policies.results }}"
+  loop_control:
+    label: "{{ item.item.key }}"
+  when: item.status == 404 or item.json.data.policy | trim != item.item.value | trim
+  changed_when: true
+  no_log: true
+
+# Bound to one address each, so a copied credential is useless elsewhere.
+- name: Define AppRoles
+  ansible.builtin.set_fact:
+    openbao_approles: >-
+      {{ (openbao_ansible_users | unique | map('regex_replace', '^', 'ansible-')
+          | map('community.general.dict_kv', 'name')
+          | map('combine', {'policy': 'ansible', 'cidr': openbao_ansible_address ~ '/32'}) | list)
+         + [{'name': 'snapshot', 'policy': 'snapshot', 'cidr': '127.0.0.1/32'}] }}
+  vars:
+    openbao_ansible_address: "{{ hostvars[groups['mgmt_hosts'][0]]['ansible_default_ipv4']['address'] }}"
+
+- name: Read current AppRoles
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/auth/approle/role/{{ item.name }}"
+    status_code: [200, 404]
+  loop: "{{ openbao_approles }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_current_approles
+  no_log: true
+
+- name: Apply changed AppRoles
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/auth/approle/role/{{ item.item.name }}"
+    method: POST
+    body:
+      token_policies: ["{{ item.item.policy }}"]
+      token_ttl: 1200
+      token_max_ttl: 3600
+      token_bound_cidrs: ["{{ item.item.cidr }}"]
+      secret_id_bound_cidrs: ["{{ item.item.cidr }}"]
+    status_code: 204
+  loop: "{{ openbao_current_approles.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: >-
+    item.status == 404
+    or item.json.data.token_policies != [item.item.policy]
+    or item.json.data.token_ttl != 1200
+    or item.json.data.token_max_ttl != 3600
+    or item.json.data.token_bound_cidrs | map('regex_replace', '/32$', '') | list != [item.item.cidr | regex_replace('/32$', '')]
+    or item.json.data.secret_id_bound_cidrs | default([], true) | map('regex_replace', '/32$', '') | list != [item.item.cidr | regex_replace('/32$', '')]
+  changed_when: true
+  no_log: true
+
+- name: Read AppRole IDs
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/auth/approle/role/{{ item.name }}/role-id"
+  loop: "{{ openbao_approles }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_role_ids
+  no_log: true

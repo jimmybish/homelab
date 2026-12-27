@@ -1,0 +1,27 @@
+---
+- name: Require a host the AI-agent user does not manage
+  ansible.builtin.assert:
+    that:
+      - ansible_user != agent_user
+      - not (os_configure_manage_agent_user | default(true) | bool)
+    fail_msg: "OpenBAO must run on a host where {{ agent_user }} has no login."
+
+- name: Prepare OpenBAO storage and unseal key
+  ansible.builtin.import_tasks: storage.yaml
+
+- name: Issue OpenBAO TLS certificates
+  ansible.builtin.import_tasks: tls.yaml
+
+- name: Restrict and deploy OpenBAO
+  ansible.builtin.import_tasks: deploy.yaml
+
+- name: Publish the OpenBAO UI on the LAN
+  ansible.builtin.import_tasks: publish.yaml
+
+# Needs the admin password, so it only runs when asked for:
+#   ansible-playbook ... deploy_openbao.yaml --tags openbao_config
+- name: Configure OpenBAO policies, AppRoles and snapshots
+  ansible.builtin.import_tasks: config.yaml
+  tags:
+    - never
+    - openbao_config
