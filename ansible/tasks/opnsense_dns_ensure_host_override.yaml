@@ -1,0 +1,88 @@
+---
+# Shared task: make sure the deployment host has a DNS record (Unbound host override) in
+# OPNsense. An existing record is left alone, even if its address differs.
+#
+# Required input variables:
+#   _dns_configure  - master flag to enable/disable DNS configuration (bool)
+#
+# OPNsense answers rejected changes with HTTP 200, so the response body is always checked.
+# Reads run in check mode too, so --check shows what would change.
+
+- name: Ensure the deployment host has a DNS record
+  when: _dns_configure | bool
+  delegate_to: localhost
+  become: false
+  vars:
+    _dns_host: "{{ inventory_hostname.split('.')[0] }}"
+    _dns_host_missing: >-
+      {{ _dns_overrides.json.rows | default([])
+         | selectattr('hostname', 'equalto', _dns_host)
+         | selectattr('domain', 'equalto', internal_domain)
+         | list | length == 0 }}
+  module_defaults:
+    ansible.builtin.uri:
+      method: POST
+      # A dedicated opnsense_api_key/secret in OpenBAO takes over from the MCP server's key.
+      url_username: "{{ opnsense_api_key | default(mcp_opnsense_api_key) }}"
+      url_password: "{{ opnsense_api_secret | default(mcp_opnsense_api_secret) }}"
+      force_basic_auth: true
+      validate_certs: false
+      body_format: json
+      body: {}
+  block:
+    - name: Read DNS records from OPNsense
+      ansible.builtin.uri:
+        url: "{{ opnsense_api_url }}/unbound/settings/search_host_override"
+        body:
+          current: 1
+          rowCount: -1
+      register: _dns_overrides
+      check_mode: false
+      failed_when: false
+      no_log: true
+
+    - name: Require a usable answer from OPNsense
+      ansible.builtin.assert:
+        that: _dns_overrides.json.rows is defined
+        fail_msg: "Could not read DNS records from OPNsense (HTTP {{ _dns_overrides.status }}). Check the API key and its Unbound privileges."
+        quiet: true
+
+    - name: "Preview DNS record: {{ _dns_host }}"
+      ansible.builtin.debug:
+        msg: "Would create a DNS record for {{ _dns_host }}"
+      changed_when: true
+      when: ansible_check_mode and _dns_host_missing | bool
+
+    - name: Create and apply the DNS record
+      when: not ansible_check_mode and _dns_host_missing | bool
+      block:
+        - name: "Create DNS record: {{ _dns_host }}"
+          ansible.builtin.uri:
+            url: "{{ opnsense_api_url }}/unbound/settings/add_host_override"
+            body:
+              host:
+                enabled: "1"
+                hostname: "{{ _dns_host }}"
+                domain: "{{ internal_domain }}"
+                rr: A
+                server: "{{ ansible_default_ipv4.address }}"
+                description: "{{ _dns_host | title }} host"
+          register: _dns_host_created
+          changed_when: _dns_host_created.json.result | default('') == 'saved'
+          failed_when: false
+          no_log: true
+
+        - name: Require OPNsense to accept the DNS record
+          ansible.builtin.assert:
+            that: _dns_host_created.json.result | default('') == 'saved'
+            fail_msg: >-
+              OPNsense did not create {{ _dns_host }} (HTTP {{ _dns_host_created.status }}):
+              {{ _dns_host_created.json | default('no details') }}
+            quiet: true
+
+        - name: Apply the DNS record
+          ansible.builtin.uri:
+            url: "{{ opnsense_api_url }}/unbound/service/reconfigure"
+          register: _dns_host_applied
+          failed_when: _dns_host_applied.json.status | default('') != 'ok'
+          no_log: true

@@ -13,12 +13,12 @@ qnap:
     fileserver:
 
 # Router
-pfsense:
+opnsense:
   hosts:
     router:
 
-# pfSense host for API operations
-pfsense_host:
+# OPNsense host for API operations
+opnsense_host:
   hosts:
     router:
 

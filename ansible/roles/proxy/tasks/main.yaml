@@ -93,9 +93,9 @@
       ternary((lookup('ansible.builtin.inventory_hostnames', 'proxmox_hosts').split(','))[0] ~ '.' ~ internal_domain,
       lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'proxmox_hosts').split(','))[0])) }}
     proxy_pfsense_ip: >-
-      {{ (lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'pfsense').split(','))[0]) == '127.0.1.1') |
-      ternary((lookup('ansible.builtin.inventory_hostnames', 'pfsense').split(','))[0] ~ '.' ~ internal_domain,
-      lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'pfsense').split(','))[0])) }}
+      {{ (lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'opnsense').split(','))[0]) == '127.0.1.1') |
+      ternary((lookup('ansible.builtin.inventory_hostnames', 'opnsense').split(','))[0] ~ '.' ~ internal_domain,
+      (lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'opnsense').split(','))[0]).split(',') | sort | first)) }}
     proxy_grafana_ip: >-
       {{ (lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'grafana_host').split(','))[0]) == '127.0.1.1') |
       ternary((lookup('ansible.builtin.inventory_hostnames', 'grafana_host').split(','))[0] ~ '.' ~ internal_domain,

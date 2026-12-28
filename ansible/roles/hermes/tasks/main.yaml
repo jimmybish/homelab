@@ -5,7 +5,7 @@
 # process, its systemd unit, or run docker_compose against the gateway stack
 # on the hermes host. A gateway restart reaps the dispatcher and workers
 # running in the same cgroup. Everything here either delegates to the proxy
-# host, the homepage host, or localhost/pfSense; the on-host tasks are the
+# host, the homepage host, or localhost/OPNsense; the on-host tasks are the
 # read-only listen-port validation below and the UFW converge for THIS
 # role's port only (source-pinned proxy allow plus deletion of the legacy
 # Anywhere tuple for that port, mirroring roles/kanban_ui). Nothing here
@@ -96,14 +96,14 @@
 # DNS Configuration (alias parents to the proxy host override)
 - name: Ensure deployment host DNS override exists
   ansible.builtin.include_tasks:
-    file: "{{ playbook_dir }}/tasks/pfsense_dns_ensure_host_override.yaml"
+    file: "{{ playbook_dir }}/tasks/opnsense_dns_ensure_host_override.yaml"
   vars:
     _dns_configure: "{{ hermes_configure_dns | default(true) }}"
   when: hermes_configure_dns | default(true)
 
 - name: Create hermes-gateway DNS alias
   ansible.builtin.include_tasks:
-    file: "{{ playbook_dir }}/tasks/pfsense_dns_create_alias.yaml"
+    file: "{{ playbook_dir }}/tasks/opnsense_dns_create_alias.yaml"
   vars:
     _dns_configure: "{{ hermes_configure_dns | default(true) }}"
     _dns_alias_host: hermes-gateway

@@ -54,9 +54,7 @@ openbao_client_hosts:
   - "{{ groups['proxy_host'][0] }}"
   - "{{ groups['grafana_host'][0] }}"
 
-# The shared DNS tasks still target the retired pfSense API. The alias is created
-# in OPNsense until they are migrated.
-openbao_configure_dns: false
+openbao_configure_dns: true
 openbao_configure_proxy: true
 openbao_configure_homepage: true
 

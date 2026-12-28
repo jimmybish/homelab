@@ -77,7 +77,7 @@ Click to expand `Details` and see each screenshot.
 </details>
 
 ## Hardware
-- pfSense router (Intel Celeron J4125 Mini PC, 4x 2.5gbe)
+- OPNsense router (Intel Celeron J4125 Mini PC, 4x 2.5gbe)
 - 2x Intel NUC 12 Pro — Proxmox HA cluster
 - TP-Link Omada (24-port POE switch + APs)
 - QNAP TS-664 NAS + TR-004 (6x 8TB + 4x 4TB, RAID 5)
