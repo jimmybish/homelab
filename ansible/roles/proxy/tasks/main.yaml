@@ -92,10 +92,11 @@
       {{ (lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'proxmox_hosts').split(','))[0]) == '127.0.1.1') |
       ternary((lookup('ansible.builtin.inventory_hostnames', 'proxmox_hosts').split(','))[0] ~ '.' ~ internal_domain,
       lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'proxmox_hosts').split(','))[0])) }}
+    # The router has an address on every VLAN, so use the one on this host's network.
     proxy_pfsense_ip: >-
-      {{ (lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'opnsense').split(','))[0]) == '127.0.1.1') |
-      ternary((lookup('ansible.builtin.inventory_hostnames', 'opnsense').split(','))[0] ~ '.' ~ internal_domain,
-      (lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'opnsense').split(','))[0]).split(',') | sort | first)) }}
+      {{ lookup('community.general.dig', groups['opnsense'][0]).split(',')
+         | select('ansible.utils.in_network', ansible_default_ipv4.network ~ '/' ~ ansible_default_ipv4.prefix)
+         | sort | first | default('') }}
     proxy_grafana_ip: >-
       {{ (lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'grafana_host').split(','))[0]) == '127.0.1.1') |
       ternary((lookup('ansible.builtin.inventory_hostnames', 'grafana_host').split(','))[0] ~ '.' ~ internal_domain,
@@ -104,6 +105,14 @@
       {{ (lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'lidarr_host').split(','))[0]) == '127.0.1.1') |
       ternary((lookup('ansible.builtin.inventory_hostnames', 'lidarr_host').split(','))[0] ~ '.' ~ internal_domain,
       lookup('community.general.dig', (lookup('ansible.builtin.inventory_hostnames', 'lidarr_host').split(','))[0])) }}
+
+- name: Require a router address on the proxy's network
+  ansible.builtin.assert:
+    that: proxy_pfsense_ip | length > 0
+    fail_msg: >-
+      {{ groups['opnsense'][0] }} has no DNS address in
+      {{ ansible_default_ipv4.network }}/{{ ansible_default_ipv4.prefix }}, so the proxy can't reach it directly.
+    quiet: true
 
 - name: Debug IP Addresses
   ansible.builtin.debug:
