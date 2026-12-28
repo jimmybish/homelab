@@ -1,0 +1,58 @@
+---
+- name: Assert the recordings volume is mounted
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.mounts | selectattr('mount', 'equalto', frigate_media_folder) | list | length == 1
+    fail_msg: "{{ frigate_media_folder }} is not mounted. Refusing to record to the root disk."
+    success_msg: "{{ frigate_media_folder }} is mounted."
+
+# Frigate runs as root and creates its own subdirectories. Setgid lets the
+# docker group read recordings; other local users get no access.
+- name: Set recordings volume permissions
+  ansible.builtin.file:
+    path: "{{ frigate_media_folder }}"
+    state: directory
+    owner: root
+    group: "{{ docker_user }}"
+    mode: '2750'
+
+- name: Create recordings mount sentinel
+  ansible.builtin.copy:
+    content: "Required by the Frigate container. Do not delete.\n"
+    dest: "{{ frigate_media_sentinel }}"
+    owner: root
+    group: "{{ docker_user }}"
+    mode: '0440'
+
+- name: Create Docker systemd drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# The mount is nofail, so systemd does not otherwise order Docker after it.
+- name: Start Docker after the recordings mount
+  ansible.builtin.copy:
+    content: |
+      [Unit]
+      After={{ frigate_media_mount_unit }}
+    dest: /etc/systemd/system/docker.service.d/frigate-media.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd
+
+- name: Setup Frigate directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ docker_user }}"
+    group: "{{ docker_user }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ frigate_folder }}"
+      mode: '0755'
+    - path: "{{ frigate_config_folder }}"
+      mode: '0750'

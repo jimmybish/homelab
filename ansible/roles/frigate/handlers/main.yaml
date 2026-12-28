@@ -1,0 +1,30 @@
+---
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# Recreate rather than restart: env_file changes only apply to new containers.
+- name: Restart Frigate
+  become: false
+  community.docker.docker_compose_v2:
+    project_src: "{{ frigate_folder }}"
+    state: present
+    recreate: always
+    wait: true
+    wait_timeout: 300
+
+- name: Restart Homepage
+  become: false
+  community.docker.docker_compose_v2:
+    project_src: "{{ homepage_folder }}"
+    state: restarted
+  delegate_to: "{{ groups['homepage_host'][0] }}"
+
+- name: Restart Swag Internal
+  become: false
+  community.docker.docker_compose_v2:
+    project_src: "{{ proxy_folder }}"
+    services:
+      - swag_internal
+    state: restarted
+  delegate_to: "{{ groups['proxy_host'][0] }}"
