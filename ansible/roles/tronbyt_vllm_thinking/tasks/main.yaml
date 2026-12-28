@@ -1,7 +1,7 @@
 ---
 # Deploys a stdlib-only Python poller that pins a "thinking" animation to the
 # Tronbyt device while vLLM generates tokens. No web interface: no proxy, no
-# DNS, no Homepage entry. Secrets arrive from group_vars/tronbyt_host (vault).
+# DNS, no Homepage entry. Secrets arrive from OpenBAO.
 
 - name: Require the Grafana Viewer token to exist
   ansible.builtin.assert:

@@ -1,0 +1,50 @@
+---
+- name: Ask for the OpenBAO admin password
+  ansible.builtin.pause:
+    prompt: "OpenBAO password for {{ openbao_admin_user }}"
+    echo: false
+  register: openbao_admin_password
+  no_log: true
+  when: openbao_admin_password_input is not defined
+
+- name: Log in to OpenBAO as an administrator
+  ansible.builtin.uri:
+    url: "{{ openbao_local_url }}/v1/auth/userpass/login/{{ openbao_admin_user }}"
+    method: POST
+    ca_path: "{{ openbao_tls_folder }}/ca.crt"
+    body_format: json
+    body:
+      password: "{{ openbao_admin_password_input | default(openbao_admin_password.user_input, true) }}"
+    status_code: [200, 400]
+  register: openbao_admin_login
+  changed_when: false
+  no_log: true
+
+- name: Require a successful admin login
+  ansible.builtin.assert:
+    that: openbao_admin_login.status == 200
+    fail_msg: "OpenBAO rejected the password for {{ openbao_admin_user }}."
+
+- name: Configure OpenBAO with a short-lived admin token
+  vars:
+    openbao_headers:
+      X-Vault-Token: "{{ openbao_admin_login.json.auth.client_token }}"
+  module_defaults:
+    ansible.builtin.uri:
+      ca_path: "{{ openbao_tls_folder }}/ca.crt"
+      headers: "{{ openbao_headers }}"
+      body_format: json
+  block:
+    - name: Apply policies and AppRoles
+      ansible.builtin.import_tasks: config_api.yaml
+
+    - name: Issue AppRole credentials
+      ansible.builtin.import_tasks: config_clients.yaml
+  always:
+    - name: Revoke the admin token
+      ansible.builtin.uri:
+        url: "{{ openbao_local_url }}/v1/auth/token/revoke-self"
+        method: POST
+        status_code: 204
+      changed_when: false
+      no_log: true

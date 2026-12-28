@@ -1,8 +1,9 @@
 apiVersion: 1
 
 groups:
-  # Node Exporter Scrape Failing - fires when a non-cAdvisor scrape target is
-  # unreachable. NOTE: this means Prometheus can't scrape that job/instance -
+  # Node Exporter Scrape Failing - fires when a scrape target is unreachable,
+  # except cAdvisor and OpenBAO, which have their own rules below. NOTE: this
+  # means Prometheus can't scrape that job/instance -
   # it does NOT by itself mean the host is down (a busy agent process can also
   # cause this). See "Sparky Unreachable (No Logs)" below for a true
   # host-down signal on Sparky specifically, and ansible/docs/known-issues.md
@@ -31,7 +32,7 @@ groups:
             datasourceUid: {{ grafana_prometheus_uid }}
             model:
               refId: A
-              expr: "up{job!=\"cadvisor\"} == bool 0"
+              expr: "up{job!~\"cadvisor|openbao\"} == bool 0"
               intervalMs: 1000
               maxDataPoints: 43200
           - refId: B
@@ -587,3 +588,230 @@ groups:
                     type: lt
                     params:
                       - {{ grafana_alert_edgexpert_temp_recovery_threshold }}
+{% if groups.get('openbao_host', []) %}
+
+  # OpenBAO - runbook in ansible/docs/openbao.md
+  - orgId: 1
+    name: openbao
+    folder: Infrastructure
+    interval: 1m
+    rules:
+      - uid: openbao-down-1
+        title: OpenBAO Down
+        condition: C
+        for: {{ grafana_alert_openbao_down_for }}
+        noDataState: "OK"
+        execErrState: "OK"
+        annotations:
+          summary: "OpenBAO is down or its metrics can't be scraped"
+          description: "Prometheus has had no successful OpenBAO scrape for {{ grafana_alert_openbao_down_for }}. Playbook runs that read secrets will fail; running services are unaffected. See 'OpenBAO is sealed or won't start' in ansible/docs/openbao.md."
+        labels:
+          severity: critical
+          component: openbao
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: {{ grafana_prometheus_uid }}
+            model:
+              refId: A
+              # absent() covers the scrape job or target being missing altogether.
+              expr: >-
+                up{job="openbao"} == bool 0
+                or
+                absent(up{job="openbao"})
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              intervalMs: 1000
+              maxDataPoints: 43200
+              settings:
+                mode: ""
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0.5
+
+      - uid: openbao-sealed-1
+        title: OpenBAO Sealed
+        condition: C
+        for: {{ grafana_alert_openbao_down_for }}
+        noDataState: "OK"
+        execErrState: "OK"
+        annotations:
+          summary: "OpenBAO is sealed on {% raw %}{{ $labels.instance }}{% endraw %}"
+          description: "OpenBAO is reachable but has been sealed for {{ grafana_alert_openbao_down_for }}, so it can't serve secrets. It normally unseals itself within seconds. See 'OpenBAO is sealed or won't start' in ansible/docs/openbao.md."
+        labels:
+          severity: critical
+          component: openbao
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: {{ grafana_prometheus_uid }}
+            model:
+              refId: A
+              # Until its first unseal OpenBAO reports cluster=""; afterwards it updates only
+              # the named series and the cluster="" one goes stale for up to 24h. So trust the
+              # named series when there is one. No data means unreachable: see OpenBAO Down.
+              expr: >-
+                min by (instance) (vault_core_unsealed{job="openbao",cluster!=""})
+                or
+                min by (instance) (vault_core_unsealed{job="openbao",cluster=""})
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              intervalMs: 1000
+              maxDataPoints: 43200
+              settings:
+                mode: ""
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              conditions:
+                - evaluator:
+                    type: lt
+                    params:
+                      - 1
+
+      - uid: openbao-snapshot-missing-1
+        title: OpenBAO Snapshot Missing
+        condition: C
+        for: 15m
+        noDataState: "Alerting"
+        execErrState: "OK"
+        annotations:
+          summary: "No successful OpenBAO snapshot in {{ grafana_alert_openbao_snapshot_max_age_hours }} hours"
+          description: "Loki has no 'Saved' line from openbao-snapshot.service in the last {{ grafana_alert_openbao_snapshot_max_age_hours }} hours. Either the daily 04:15 snapshot failed or logs from the host aren't arriving. Check the unit's journal; see ansible/docs/openbao.md."
+        labels:
+          severity: warning
+          component: openbao
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: {{ grafana_alert_openbao_snapshot_max_age_hours * 3600 }}
+              to: 0
+            datasourceUid: {{ grafana_loki_uid }}
+            model:
+              refId: A
+              # vector(0) turns missing logs into a real 0, which alerts.
+              expr: >-
+                sum(count_over_time({host="{{ groups['openbao_host'][0] }}",unit="openbao-snapshot.service"}
+                |= "Saved /var/backups/openbao/" [{{ grafana_alert_openbao_snapshot_max_age_hours }}h]))
+                or vector(0)
+              queryType: instant
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              intervalMs: 1000
+              maxDataPoints: 43200
+              settings:
+                mode: ""
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              conditions:
+                - evaluator:
+                    type: lt
+                    params:
+                      - 1
+
+      - uid: openbao-login-failures-1
+        title: OpenBAO Repeated Login Failures
+        condition: C
+        for: 0s
+        noDataState: "OK"
+        execErrState: "OK"
+        annotations:
+          summary: "Repeated failed logins to OpenBAO on {% raw %}{{ $labels.host }}{% endraw %}"
+          description: "{% raw %}{{ printf \"%.0f\" $values.B.Value }}{% endraw %} failed userpass or AppRole logins in 10 minutes. Check request.remote_address in the audit log. If an Ansible credential may be exposed, replace it as described in ansible/docs/openbao.md."
+        labels:
+          severity: warning
+          component: openbao
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: {{ grafana_loki_uid }}
+            model:
+              refId: A
+              # Most AppRole failures leave the top-level error empty and set only
+              # response.data.error, so check both.
+              expr: >-
+                sum by (host) (count_over_time({host="{{ groups['openbao_host'][0] }}",container_name="openbao"}
+                |= `"type":"response"` |= `/login`
+                | json type="type", path="request.path", error="error", data_error="response.data.error"
+                | type="response" | path=~"auth/(userpass|approle)/login(/.*)?"
+                | error!="" or data_error!="" [10m]))
+              queryType: instant
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              intervalMs: 1000
+              maxDataPoints: 43200
+              settings:
+                mode: ""
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - {{ grafana_alert_openbao_login_failures - 1 }}
+{% endif %}

@@ -70,6 +70,16 @@
     owner: "{{ ansible_user }}"
     group: homelab
 
+- name: Deploy the Grafana MCP launcher
+  ansible.builtin.copy:
+    src: grafana-mcp
+    dest: "{{ management_bin_dir }}/grafana-mcp"
+    mode: '0755'
+    owner: "{{ ansible_user }}"
+    group: homelab
+  tags:
+    - grafana_mcp
+
 - name: Deploy kanban branch-workflow git helper
   ansible.builtin.template:
     src: hermes-git.py.j2

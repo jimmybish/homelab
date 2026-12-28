@@ -3,9 +3,9 @@
 From `ansible/`, preview shutdown, startup or a rolling power cycle:
 
 ```bash
-ansible-playbook -i inventory.yaml shutdown_hosts.yaml --vault-password-file ~/ansible_key -e target_hosts=docker-1,proxy --check
-ansible-playbook -i inventory.yaml power_on_vms.yaml --vault-password-file ~/ansible_key -e target_hosts=docker-1,proxy --check
-ansible-playbook -i inventory.yaml power_cycle_vms.yaml --vault-password-file ~/ansible_key -e target_hosts=docker-1,proxy --check
+ansible-playbook -i inventory.yaml shutdown_hosts.yaml -e target_hosts=docker-1,proxy --check
+ansible-playbook -i inventory.yaml power_on_vms.yaml -e target_hosts=docker-1,proxy --check
+ansible-playbook -i inventory.yaml power_cycle_vms.yaml -e target_hosts=docker-1,proxy --check
 ```
 
 Remove `--check` to apply. Omit `-e target_hosts=...` for an interactive

@@ -697,9 +697,9 @@ class TestLoginTransportGate(unittest.TestCase):
         vhost = vhost[: vhost.index("\n    - name:", 10)]
         self.assertIn("no_log: true", vhost)
         self.assertIn("diff: false", vhost)
-        # The vault variable exists in group_vars (vault-encrypted block).
+        # The value lives in OpenBAO. One in group_vars would override it.
         gv = (HERE.parent.parent.parent / "group_vars" / "all" / "vars.yaml").read_text()
-        self.assertIn("kanban_ui_proxy_secret: !vault |", gv)
+        self.assertNotIn("kanban_ui_proxy_secret:", gv)
 
     def test_secret_mode_regression_gate_exists(self):
         # Round-5 finding 1 REGRESSION CHECK: the playbook must assert

@@ -133,13 +133,12 @@ Do NOT skip ahead. Complete each phase before moving to the next. If debugging d
 - [ ] Only include handlers that tasks actually notify
 
 ### Secrets
-**Skill:** `ansible-vault-secrets`
+**Skill:** `openbao-secrets`
 
-- [ ] Generate and vault-encrypt any secrets (API keys, passwords, tokens)
-- [ ] Add to `group_vars/all/vars.yaml`
+- [ ] List the secrets the service needs (API keys, passwords, tokens) and ask the owner to add them to OpenBAO
 - [ ] Add `internal_<service>_url` to group_vars
 
-**Gate:** Role is complete. Syntax check passes: `ansible-playbook -i inventory.yaml deploy_<service>.yaml --vault-password-file ~/ansible_key --syntax-check`
+**Gate:** Role is complete. Syntax check passes: `ansible-playbook -i inventory.yaml deploy_<service>.yaml --syntax-check`
 
 ---
 
@@ -159,7 +158,7 @@ Do NOT skip ahead. Complete each phase before moving to the next. If debugging d
 
 **Skill:** `playbook-creation-testing`
 
-- [ ] Run the playbook: `ansible-playbook -i inventory.yaml deploy_<service>.yaml --vault-password-file ~/ansible_key`
+- [ ] Run the playbook: `ansible-playbook -i inventory.yaml deploy_<service>.yaml`
 - [ ] Fix any errors, then **return to this checklist** (don't skip remaining items)
 - [ ] Verify containers are running: `ssh <host> 'sudo docker ps | grep <service>'`
 - [ ] Verify port is listening: `ssh <host> 'ss -tlnp | grep <port>'`

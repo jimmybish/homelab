@@ -1,0 +1,149 @@
+#!/usr/bin/python3
+"""One-time OpenBAO setup: recovery key, offline kit and the real admin password.
+
+Run as root on the OpenBAO host. Nothing entered or shown here is logged.
+Safe to rerun at any point: the one-time password is only deleted after the last step,
+and if your own password was already set, a rerun asks for that instead.
+"""
+import base64
+import getpass
+import json
+import os
+import pathlib
+import ssl
+import sys
+import urllib.error
+import urllib.request
+
+ADDR = os.environ.get("OPENBAO_ADDR", "https://127.0.0.1:{{ openbao_port }}")
+CA = "{{ openbao_tls_folder }}/ca.crt"
+USER = "{{ openbao_admin_user }}"
+BOOTSTRAP = pathlib.Path("{{ openbao_bootstrap_folder }}/admin_password")
+SEAL_KEY = pathlib.Path("{{ openbao_seal_folder }}/{{ openbao_seal_key_file }}")
+SEAL_KEY_ID = "{{ openbao_seal_key_id }}"
+# Kept beside the seal key (more sensitive, same protection) until it is saved.
+PENDING = pathlib.Path("{{ openbao_seal_mount }}/recovery-key.pending")
+MIN_LENGTH = 14
+LOST_KEY = "See 'If first login loses the recovery key' in ansible/docs/openbao.md."
+
+
+def api(method, path, token=None, data=None, refused_ok=False):
+    request = urllib.request.Request(f"{ADDR}/v1/{path}", method=method)
+    if token:
+        request.add_header("X-Vault-Token", token)
+    body = json.dumps(data).encode() if data is not None else None
+    context = ssl.create_default_context(cafile=CA)
+    try:
+        with urllib.request.urlopen(request, body, timeout=15, context=context) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as error:
+        if refused_ok and error.code == 400:
+            return None
+        detail = "; ".join(json.loads(error.read() or b"{}").get("errors") or [])
+        sys.exit(f"OpenBAO refused {method} {path}: HTTP {error.code} {detail}")
+    except (urllib.error.URLError, OSError) as error:
+        sys.exit(f"Cannot reach OpenBAO at {ADDR}: {error}")
+    return json.loads(raw) if raw else {}
+
+
+def login(password, refused_ok=False):
+    result = api("POST", f"auth/userpass/login/{USER}", data={"password": password}, refused_ok=refused_ok)
+    return result["auth"]["client_token"] if result else None
+
+
+def revoke(token):
+    """Best effort: these tokens expire by themselves within the hour."""
+    try:
+        api("POST", "auth/token/revoke-self", token)
+    except SystemExit as error:
+        print(f"Couldn't revoke a temporary token; it expires within an hour. {error}")
+
+
+def valid_key(path):
+    try:
+        return len(base64.b64decode(path.read_text().strip(), validate=True)) >= 32
+    except ValueError:
+        return False
+
+
+def pending_key():
+    """The saved recovery key, or None. Exits if it is damaged, since it can't be shown again."""
+    partial = PENDING.with_suffix(".partial")
+    if not PENDING.exists() and partial.exists() and valid_key(partial):
+        partial.rename(PENDING)  # interrupted after writing the whole key
+    if not PENDING.exists():
+        return None
+    if not valid_key(PENDING):
+        sys.exit(f"The saved recovery key in {PENDING} is damaged. {LOST_KEY}")
+    return PENDING.read_text().strip()
+
+
+def recovery_key(token):
+    saved = pending_key()
+    if saved:
+        return saved
+    # OpenBAO shows this key once. Open the file first so a full or read-only disk fails
+    # before the key is issued, and rename it only when complete.
+    partial = PENDING.with_suffix(".partial")
+    partial.unlink(missing_ok=True)
+    fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    with os.fdopen(fd, "w") as handle:
+        result = api("POST", "sys/rotate/recovery/init", token, {"secret_shares": 1, "secret_threshold": 1})
+        keys = (result.get("data") or result).get("keys_base64")
+        if not keys:
+            api("DELETE", "sys/rotate/recovery/init", token)
+            sys.exit(f"A recovery key was already issued but isn't saved here. {LOST_KEY}")
+        handle.write(keys[0])
+        handle.flush()
+        os.fsync(handle.fileno())
+    partial.rename(PENDING)
+    return pending_key()
+
+
+def new_password():
+    while True:
+        first = getpass.getpass(f"New password for '{USER}' (min {MIN_LENGTH} characters): ")
+        if len(first) < MIN_LENGTH:
+            print("Too short.")
+        elif first != getpass.getpass("Repeat it: "):
+            print("They don't match.")
+        else:
+            return first
+
+
+def show_kit(key):
+    print("\n=== Offline recovery kit: save this now, not on mgmt and not in PBS ===\n")
+    print(f"Seal key ID:           {SEAL_KEY_ID}")
+    print(f"Seal key (base64):     {base64.b64encode(SEAL_KEY.read_bytes()).decode()}")
+    print(f"Recovery key (base64): {key}")
+    print(f"\nCA certificate:\n{pathlib.Path(CA).read_text()}")
+    if input("Type SAVED once these are stored offline: ").strip() != "SAVED":
+        sys.exit("Stopped. Rerun this command to see the kit again.")
+
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit("Run this with sudo.")
+    if not BOOTSTRAP.exists():
+        sys.exit("First login is already complete.")
+
+    token = login(BOOTSTRAP.read_text(), refused_ok=True)  # exact contents, as self-init read them
+    if token:
+        show_kit(recovery_key(token))
+        password = new_password()
+        api("POST", f"auth/userpass/users/{USER}/password", token, {"password": password})
+        revoke(token)
+    else:
+        print("The one-time password no longer works, so an earlier run already set yours.")
+        password = getpass.getpass(f"Your OpenBAO password for '{USER}': ")
+    # Prove the new password works before removing anything.
+    revoke(login(password))
+    if not token and pending_key():
+        show_kit(pending_key())
+    PENDING.unlink(missing_ok=True)
+    BOOTSTRAP.unlink()
+    print("\nDone. The one-time password no longer works. Clear this terminal's scrollback.")
+
+
+if __name__ == "__main__":
+    main()

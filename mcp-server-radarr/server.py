@@ -7,8 +7,20 @@ from typing import Any, Optional
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+
+def _secret(name: str) -> str:
+    """Return a secret from the file named by <name>_FILE, or from <name> itself if that is unset."""
+    path = os.environ.get(f"{name}_FILE")
+    if path:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    return os.environ.get(name, "").strip()
+
+
 RADARR_BASE_URL = os.environ.get("RADARR_BASE_URL", "http://localhost:7878")
-RADARR_API_KEY = os.environ["RADARR_API_KEY"]
+RADARR_API_KEY = _secret("RADARR_API_KEY")
+if not RADARR_API_KEY:
+    raise RuntimeError("RADARR_API_KEY or RADARR_API_KEY_FILE is required")
 API_PREFIX = "/api/v3"
 
 mcp = FastMCP("Radarr", host="0.0.0.0", port=8852)

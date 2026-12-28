@@ -7,6 +7,12 @@ services:
     container_name: mcp-radarr
     restart: unless-stopped
     environment:
-      - RADARR_API_KEY={{ radarr_api_key }}
+      - RADARR_API_KEY_FILE=/run/secrets/radarr_api_key
       - RADARR_BASE_URL={{ mcp_radarr_api_base_url }}
+    secrets:
+      - radarr_api_key
     network_mode: host
+
+secrets:
+  radarr_api_key:
+    file: "{{ mcp_radarr_folder }}/secrets/radarr_api_key"

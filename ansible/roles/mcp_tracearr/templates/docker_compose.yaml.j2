@@ -7,6 +7,12 @@ services:
     container_name: mcp-tracearr
     restart: unless-stopped
     environment:
-      - TRACEARR_API_KEY={{ homepage_tracearr_key }}
+      - TRACEARR_API_KEY_FILE=/run/secrets/tracearr_api_key
       - TRACEARR_BASE_URL={{ mcp_tracearr_api_base_url }}
+    secrets:
+      - tracearr_api_key
     network_mode: host
+
+secrets:
+  tracearr_api_key:
+    file: "{{ mcp_tracearr_folder }}/secrets/tracearr_api_key"

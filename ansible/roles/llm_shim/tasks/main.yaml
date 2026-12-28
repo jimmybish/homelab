@@ -1,7 +1,7 @@
 ---
 # Deploys the llm_shim container: local-build compose image (Dockerfile +
 # shim.py copied into the deploy folder), LAN-only published port, vaulted
-# SHIM_* env. Secrets arrive from group_vars/all (vault): llm_shim_api_key,
+# SHIM_* env. Secrets arrive from OpenBAO: llm_shim_api_key,
 # llm_shim_upstream_key, llm_shim_ufw_source_cidr_secret.
 #
 # PR#40 finding 4924613385: the deploy+verify spine below was untagged, so
@@ -23,7 +23,7 @@
       - llm_shim_upstream_key | default('') | trim | length > 0
       - llm_shim_ufw_source_cidr_secret | default('') | trim | length > 0
     fail_msg: >-
-      Missing vaulted secret(s) in group_vars/all/vars.yaml:
+      Missing secret(s) in OpenBAO (homelab/ansible/llm_shim):
       llm_shim_api_key, llm_shim_upstream_key,
       llm_shim_ufw_source_cidr_secret.
     success_msg: "All llm_shim secrets are present."

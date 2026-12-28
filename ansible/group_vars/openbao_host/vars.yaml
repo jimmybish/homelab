@@ -1,0 +1,6 @@
+---
+# Agents must not log in to the secrets manager, so connect as the owner and
+# never create the agent account.
+ansible_user: "{{ owning_user }}"
+ansible_ssh_private_key_file: "~/.ssh/bao-1"
+os_configure_manage_agent_user: false

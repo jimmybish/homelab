@@ -26,7 +26,7 @@ Use these skills on-demand based on the task at hand:
 | `docker-service-health-checks` | Adding port-listening assertions after deployment |
 | `nginx-swag-proxy-config` | Creating/deploying NGINX reverse proxy configs for SWAG |
 | `homepage-dashboard-integration` | Adding services to the Homepage dashboard with correct templates and tags |
-| `ansible-vault-secrets` | Encrypting secrets and adding vault-encrypted variables to group_vars |
+| `openbao-secrets` | Adding, changing and using secrets stored in OpenBAO |
 | `playbook-creation-testing` | Creating deploy playbooks, testing, master playbook integration, running/troubleshooting |
 | `change-logging` | **ALWAYS** — after any task that modifies files, runs remote commands, or changes configuration |
 
@@ -36,7 +36,7 @@ There is no `ansible.cfg` — **always** pass `-i inventory.yaml` explicitly.
 
 ```bash
 # Standard command pattern (run from ansible/ directory)
-ansible-playbook -i inventory.yaml <playbook>.yaml --vault-password-file ~/ansible_key
+ansible-playbook -i inventory.yaml <playbook>.yaml
 ```
 
 ## Workflow Guidelines

@@ -20,11 +20,11 @@
 # To update excluded hosts manually, explicitly name a protected host or group in --limit
 # (e.g. --limit spark, --limit sparky, --limit mgmt, --limit hermes) or pass
 # -e update_ubuntu_hosts=...:
-#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key --limit spark
-#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key --limit sparky
-#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key --limit mgmt
-#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key --limit hermes
-#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --vault-password-file ~/ansible_key -e update_ubuntu_hosts=ubuntu
+#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --limit spark
+#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --limit sparky
+#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --limit mgmt
+#   ansible-playbook -i inventory.yaml update_ubuntu.yaml --limit hermes
+#   ansible-playbook -i inventory.yaml update_ubuntu.yaml -e update_ubuntu_hosts=ubuntu
 - name: Update, upgrade, and reboot all Ubuntu hosts
   hosts: >-
     {%- if update_ubuntu_hosts is defined -%}

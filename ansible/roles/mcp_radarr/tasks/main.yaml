@@ -51,11 +51,21 @@
   notify:
     - Start mcp_radarr
 
+- name: Write mcp-radarr secret files
+  ansible.builtin.include_tasks:
+    file: "{{ playbook_dir }}/tasks/mcp_secret_files.yaml"
+  vars:
+    _mcp_secret_folder: "{{ mcp_radarr_folder }}"
+    _mcp_secret_uid: "{{ mcp_radarr_uid }}"
+    _mcp_secret_notify: Start mcp_radarr
+    _mcp_secret_files:
+      radarr_api_key: "{{ radarr_api_key }}"
+
 - name: Deploy mcp-radarr docker-compose
   ansible.builtin.template:
     src: "templates/docker_compose.yaml.j2"
     dest: "{{ mcp_radarr_folder }}/docker-compose.yaml"
-    mode: '0644'
+    mode: '0640'
     owner: "{{ docker_user }}"
     group: "{{ docker_user }}"
     force: true

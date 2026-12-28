@@ -1,8 +1,12 @@
 """Focused unit tests for mcp-server-omada auth, Home site scoping, ES switch fallback, and error handling."""
 
 import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import httpx
 
@@ -281,6 +285,23 @@ class BearerAuthMiddlewareTests(unittest.IsolatedAsyncioTestCase):
     def test_create_app_fails_closed_without_token(self) -> None:
         with self.assertRaises(RuntimeError):
             server.create_app("")
+
+
+class SecretFileTests(unittest.TestCase):
+    def test_secrets_come_from_files_and_a_missing_token_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            environment = {}
+            for name in ('OMADA_CLIENT_ID', 'OMADA_CLIENT_SECRET', 'OMADA_MCP_AUTH_TOKEN'):
+                path = Path(folder) / name
+                path.write_text(f"file-{name}\n")
+                environment[f"{name}_FILE"] = str(path)
+            with mock.patch.dict(os.environ, environment, clear=True):
+                client = server.OmadaClient.from_env()
+                self.assertEqual((client.client_id, client.client_secret), ("file-OMADA_CLIENT_ID", "file-OMADA_CLIENT_SECRET"))
+                server.create_app()
+                (Path(folder) / "OMADA_MCP_AUTH_TOKEN").write_text("\n")
+                with self.assertRaises(RuntimeError):
+                    server.create_app()
 
 
 if __name__ == "__main__":

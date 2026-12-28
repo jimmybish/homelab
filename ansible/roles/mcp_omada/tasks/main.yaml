@@ -1,17 +1,4 @@
 ---
-# 0. Secret Validation
-- name: Require vaulted MCP Omada secrets
-  ansible.builtin.assert:
-    that:
-      - mcp_omada_client_id | default('') | trim | length > 0
-      - mcp_omada_client_secret | default('') | trim | length > 0
-      - mcp_omada_auth_token | default('') | trim | length > 0
-    fail_msg: >-
-      Missing vaulted secret(s) in group_vars/all/vars.yaml:
-      mcp_omada_client_id, mcp_omada_client_secret, mcp_omada_auth_token.
-    success_msg: "All mcp-omada secrets are present."
-  no_log: true
-
 # 1. Docker Prerequisites
 - name: Ensure docker-compose is installed
   ansible.builtin.package:
@@ -101,6 +88,18 @@
     - "{{ playbook_dir }}/../mcp-server-omada/Dockerfile"
   notify:
     - Start mcp_omada
+
+- name: Write mcp-omada secret files
+  ansible.builtin.include_tasks:
+    file: "{{ playbook_dir }}/tasks/mcp_secret_files.yaml"
+  vars:
+    _mcp_secret_folder: "{{ mcp_omada_folder }}"
+    _mcp_secret_uid: "{{ mcp_omada_uid }}"
+    _mcp_secret_notify: Start mcp_omada
+    _mcp_secret_files:
+      client_id: "{{ mcp_omada_client_id }}"
+      client_secret: "{{ mcp_omada_client_secret }}"
+      auth_token: "{{ mcp_omada_auth_token }}"
 
 - name: Deploy mcp-omada docker-compose
   ansible.builtin.template:

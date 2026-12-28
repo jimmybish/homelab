@@ -1,0 +1,163 @@
+#!/usr/bin/python3
+"""Prove the newest snapshot can be restored with the offline seal key.
+
+Run as root on the OpenBAO host. Restores into a throwaway container on loopback,
+held in memory and always removed. The live instance is only read, never changed.
+"""
+import base64
+import binascii
+import fcntl
+import getpass
+import json
+import os
+import pathlib
+import re
+import secrets
+import shutil
+import signal
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+PORT = {{ openbao_drill_port }}
+ADDR = f"https://127.0.0.1:{PORT}"
+UID, GID = {{ openbao_uid }}, {{ openbao_gid }}
+USER = "{{ openbao_admin_user }}"
+LIVE = "openbao"
+NAME = "openbao-restore-drill"
+LOCK = "/run/openbao-restore-drill.lock"
+WORK_PREFIX = "openbao-drill-"
+CONTEXT = ssl.create_default_context(cafile="{{ openbao_tls_folder }}/ca.crt")
+
+
+def api(method, path, token=None, data=None):
+    body = json.dumps(data).encode() if isinstance(data, dict) else data
+    request = urllib.request.Request(f"{ADDR}/v1/{path}", method=method, data=body)
+    if token:
+        request.add_header("X-Vault-Token", token)
+    with urllib.request.urlopen(request, timeout=30, context=CONTEXT) as response:
+        raw = response.read()
+    return json.loads(raw) if raw else {}
+
+
+def login(password):
+    return api("POST", f"auth/userpass/login/{USER}", data={"password": password})["auth"]["client_token"]
+
+
+def healthy(seconds):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            api("GET", "sys/health")
+            return True
+        except (urllib.error.URLError, OSError):
+            time.sleep(1)
+    return False
+
+
+def docker(*args):
+    return subprocess.run(["docker", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def ask_seal_key():
+    key_id = input("Seal key ID from your kit: ").strip()
+    if not re.fullmatch(r"[A-Za-z0-9-]+", key_id):
+        sys.exit("That isn't a valid seal key ID.")
+    try:
+        key = base64.b64decode(getpass.getpass("Seal key (base64) from your kit: ").strip(), validate=True)
+    except binascii.Error:
+        key = b""
+    if len(key) != 32:
+        sys.exit("That isn't a 32-byte base64 key.")
+    return key_id, key
+
+
+def drill(work, snapshot, key_id, key):
+    one_time = secrets.token_hex(24)
+    for name in ("seal", "bootstrap", "data", "audit"):
+        (work / name).mkdir(mode=0o700)
+    (work / "seal" / f"unseal-{key_id}.key").write_bytes(key)
+    (work / "bootstrap" / "admin_password").write_text(one_time)
+    for path in [work, *work.rglob("*")]:
+        os.chown(path, UID, GID)
+
+    mounts = [f"{work / name}:/openbao/{name}" for name in ("seal", "bootstrap", "data", "audit")]
+    mounts += ["{{ openbao_config_folder }}:/openbao/config:ro", "{{ openbao_tls_folder }}:/openbao/tls:ro"]
+    docker(
+        "run", "-d", "--name", NAME, "--log-driver", "none", "--user", f"{UID}:{GID}",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ulimit", "core=0",
+        # Equal limits keep the decrypted data from being swapped to disk.
+        "--memory", "512m", "--memory-swap", "512m",
+        "-p", f"127.0.0.1:{PORT}:8200", *[arg for mount in mounts for arg in ("-v", mount)],
+        "--entrypoint", "/usr/bin/bao", docker("inspect", "-f", "{% raw %}{{.Config.Image}}{% endraw %}", LIVE),
+        "server", "-config=/openbao/config",
+    )
+    if not healthy(60):
+        sys.exit("FAILED: the empty test instance didn't start. Is the seal key ID right?")
+
+    print("Restoring into the test instance...")
+    api("POST", "sys/storage/raft/snapshot-force", login(one_time), snapshot.read_bytes())
+    time.sleep(3)
+    docker("restart", NAME)
+    if not healthy(45):
+        sys.exit("FAILED: the restored data didn't unseal. The seal key in your kit doesn't match it.")
+
+    for _ in range(3):
+        try:
+            token = login(getpass.getpass(f"Your OpenBAO password for '{USER}': "))
+            break
+        except urllib.error.HTTPError:
+            print("Login refused.")
+    else:
+        sys.exit("FAILED: the data unsealed, but no login was accepted.")
+    roles = api("GET", "auth/approle/role?list=true", token)["data"]["keys"]
+    if "snapshot" not in roles:
+        sys.exit("FAILED: the restored instance is missing its AppRoles.")
+    print(f"Restored AppRoles: {', '.join(roles)}")
+
+
+def clean_up():
+    """Remove everything a drill creates. Only call while holding the lock."""
+    subprocess.run(["docker", "rm", "-f", NAME], capture_output=True, check=False)
+    for work in pathlib.Path("/dev/shm").glob(f"{WORK_PREFIX}*"):
+        shutil.rmtree(work)
+
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit("Run this with sudo.")
+    # Held until exit, so a second drill can't remove this one's container.
+    lock = open(LOCK, "w", encoding="utf-8")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("A restore drill is already running.")
+    # Clean up after a closed SSH session too: the typed key is in /dev/shm.
+    for number in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(number, lambda *_: sys.exit("Interrupted."))
+    clean_up()  # leftovers from a drill that was killed outright
+
+    snapshots = sorted(pathlib.Path("{{ openbao_snapshot_folder }}").glob("openbao-*.snap"))
+    if not snapshots:
+        sys.exit("No snapshots found.")
+    print(f"Testing {snapshots[-1].name}. Nothing you type is stored or logged.")
+    key_id, key = ask_seal_key()
+    # /dev/shm is memory-backed, so the typed key never reaches a disk.
+    work = pathlib.Path(tempfile.mkdtemp(prefix=WORK_PREFIX, dir="/dev/shm"))
+    try:
+        drill(work, snapshots[-1], key_id, key)
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"FAILED: docker {error.cmd[1]}: {error.stderr.strip()}")
+    except (urllib.error.URLError, OSError) as error:
+        sys.exit(f"FAILED: {error}")
+    finally:
+        clean_up()
+    print("\nPASSED: this snapshot restores with your offline kit. The test copy has been removed.")
+
+
+if __name__ == "__main__":
+    main()

@@ -25,7 +25,7 @@
 # Naming: every variable owned by this role carries the llm_shim_ prefix
 # (ansible-lint var-naming[no-role-prefix]). The externally owned secrets do
 # NOT: llm_shim_api_key, llm_shim_upstream_key and
-# llm_shim_ufw_source_cidr_secret are group_vars/all vault entries.
+# llm_shim_ufw_source_cidr_secret are stored in OpenBAO.
 
 # Image tag. Bump alongside a Dockerfile change; the compose task builds only
 # when the tagged image is absent, and build-input changes (Dockerfile,
@@ -54,7 +54,7 @@ llm_shim_docker_user_peer_chain: DOCKER-USER-KANBAN
 llm_shim_docker_user_peer_ports: "9470"
 
 # Upstream engine (frozen plan values). Host derived from the spark inventory
-# group so no private host literal lives here; internal_domain is vaulted.
+# group so no private host literal lives here; internal_domain is in OpenBAO.
 llm_shim_upstream_port: 8888
 llm_shim_upstream_base_url: "http://{{ groups['spark'][0] }}.{{ internal_domain }}:{{ llm_shim_upstream_port }}/v1"
 llm_shim_upstream_model: "Qwen3.8-Flash-Next"

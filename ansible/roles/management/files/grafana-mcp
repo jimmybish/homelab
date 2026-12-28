@@ -1,0 +1,54 @@
+#!/usr/bin/python3
+"""Start the Grafana MCP server with its token fetched from OpenBAO.
+
+Use as the command in MCP client configs, with only GRAFANA_URL in env, so no config
+file holds the token. Uses the current user's ~/.config/homelab/bao.json.
+"""
+import json
+import os
+import shutil
+import ssl
+import sys
+import urllib.error
+import urllib.request
+
+
+def fetch_token():
+    path = os.path.expanduser(os.environ.get("HOMELAB_BAO_CONFIG", "~/.config/homelab/bao.json"))
+    with open(path, encoding="utf-8") as handle:
+        config = json.load(handle)
+    context = ssl.create_default_context(cafile=config["ca_path"])
+
+    def request(api_path, token=None, data=None):
+        call = urllib.request.Request(f"{config['address']}/v1/{api_path}", data=data)
+        if token:
+            call.add_header("X-Vault-Token", token)
+        with urllib.request.urlopen(call, timeout=10, context=context) as response:
+            body = response.read()
+        return json.loads(body) if body else {}
+
+    login = json.dumps({key: config[key] for key in ("role_id", "secret_id")}).encode()
+    token = request("auth/approle/login", data=login)["auth"]["client_token"]
+    try:
+        secret = request(f"{config['mount']}/data/{config['path']}/grafana_tokens", token)
+        return secret["data"]["data"]["grafana_api_token"]
+    finally:
+        try:
+            request("auth/token/revoke-self", token, b"")
+        except OSError as error:
+            # It expires by itself, so this must not stop the server from starting.
+            print(f"grafana-mcp: could not revoke the temporary token: {error}", file=sys.stderr)
+
+
+def main():
+    uvx = shutil.which("uvx") or os.path.expanduser("~/.local/bin/uvx")
+    # stdout carries the MCP protocol, so errors must go to stderr.
+    try:
+        os.environ["GRAFANA_SERVICE_ACCOUNT_TOKEN"] = fetch_token()
+    except (OSError, ValueError, KeyError, urllib.error.URLError) as error:
+        sys.exit(f"grafana-mcp: could not get the Grafana token from OpenBAO: {error!r}")
+    os.execv(uvx, [uvx, "mcp-grafana", *sys.argv[1:]])
+
+
+if __name__ == "__main__":
+    main()

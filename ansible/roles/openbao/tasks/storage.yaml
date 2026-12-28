@@ -1,0 +1,119 @@
+---
+- name: Create OpenBAO group
+  ansible.builtin.group:
+    name: openbao
+    gid: "{{ openbao_gid }}"
+    system: true
+
+- name: Create OpenBAO user
+  ansible.builtin.user:
+    name: openbao
+    uid: "{{ openbao_uid }}"
+    group: openbao
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+
+- name: Create OpenBAO service directory
+  ansible.builtin.file:
+    path: "{{ openbao_folder }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Create OpenBAO private directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: openbao
+    group: openbao
+    mode: '0700'
+  loop:
+    - "{{ openbao_config_folder }}"
+    - "{{ openbao_tls_folder }}"
+    - "{{ openbao_data_folder }}"
+    - "{{ openbao_audit_folder }}"
+    - "{{ openbao_bootstrap_folder }}"
+
+# Never forced: this fails rather than overwriting an existing filesystem.
+- name: Create a filesystem on the unseal key disk
+  community.general.filesystem:
+    dev: "{{ openbao_seal_device }}"
+    fstype: ext4
+    opts: -L openbao-seal
+
+# nofail keeps the host reachable when the disk is missing, e.g. after a PBS restore.
+- name: Mount the unseal key disk before Docker starts
+  ansible.posix.mount:
+    src: LABEL=openbao-seal
+    path: "{{ openbao_seal_mount }}"
+    fstype: ext4
+    opts: defaults,noexec,nosuid,nodev,nofail,x-systemd.before=docker.service
+    state: mounted
+
+- name: Secure the unseal key mount
+  ansible.builtin.file:
+    path: "{{ openbao_seal_mount }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0711'
+
+- name: Create the unseal key directory
+  ansible.builtin.file:
+    path: "{{ openbao_seal_folder }}"
+    state: directory
+    owner: openbao
+    group: openbao
+    mode: '0500'
+
+- name: Check for the unseal key
+  ansible.builtin.stat:
+    path: "{{ openbao_seal_folder }}/{{ openbao_seal_key_file }}"
+  register: openbao_seal_key
+
+- name: Check for existing OpenBAO data
+  ansible.builtin.stat:
+    path: "{{ openbao_data_folder }}/vault.db"
+  register: openbao_existing_data
+
+# A new key cannot open existing data, so it must be restored from the offline kit.
+- name: Refuse to replace a missing unseal key when data exists
+  ansible.builtin.assert:
+    that: openbao_seal_key.stat.exists or not openbao_existing_data.stat.exists
+    fail_msg: >-
+      OpenBAO data exists but its unseal key is missing. Restore
+      {{ openbao_seal_folder }}/{{ openbao_seal_key_file }} from the offline recovery kit.
+
+- name: Generate the unseal key
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - rand
+      - -out
+      - "{{ openbao_seal_folder }}/{{ openbao_seal_key_file }}"
+      - "32"
+    creates: "{{ openbao_seal_folder }}/{{ openbao_seal_key_file }}"
+
+- name: Secure the unseal key
+  ansible.builtin.file:
+    path: "{{ openbao_seal_folder }}/{{ openbao_seal_key_file }}"
+    owner: openbao
+    group: openbao
+    mode: '0400'
+
+- name: Generate the one-time admin password on this host
+  ansible.builtin.shell:
+    cmd: umask 077 && printf %s "$(openssl rand -hex 24)" > {{ openbao_bootstrap_folder }}/admin_password
+    creates: "{{ openbao_bootstrap_folder }}/admin_password"
+  when: not openbao_existing_data.stat.exists
+
+- name: Secure the one-time admin password
+  ansible.builtin.file:
+    path: "{{ openbao_bootstrap_folder }}/admin_password"
+    owner: openbao
+    group: openbao
+    mode: '0400'
+  when: not openbao_existing_data.stat.exists

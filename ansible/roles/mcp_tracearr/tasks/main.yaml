@@ -51,11 +51,21 @@
   notify:
     - Start mcp_tracearr
 
+- name: Write mcp-tracearr secret files
+  ansible.builtin.include_tasks:
+    file: "{{ playbook_dir }}/tasks/mcp_secret_files.yaml"
+  vars:
+    _mcp_secret_folder: "{{ mcp_tracearr_folder }}"
+    _mcp_secret_uid: "{{ mcp_tracearr_uid }}"
+    _mcp_secret_notify: Start mcp_tracearr
+    _mcp_secret_files:
+      tracearr_api_key: "{{ homepage_tracearr_key }}"
+
 - name: Deploy mcp-tracearr docker-compose
   ansible.builtin.template:
     src: "templates/docker_compose.yaml.j2"
     dest: "{{ mcp_tracearr_folder }}/docker-compose.yaml"
-    mode: '0644'
+    mode: '0640'
     owner: "{{ docker_user }}"
     group: "{{ docker_user }}"
     force: true

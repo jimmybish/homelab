@@ -10,6 +10,9 @@ mcp_tracearr_version: "latest"
 # Port mapping
 mcp_tracearr_port: 8850
 
+# Must match the UID in mcp-server-tracearr/Dockerfile
+mcp_tracearr_uid: 8850
+
 # Tracearr API connection (same host, direct access)
 mcp_tracearr_api_base_url: "http://localhost:3001"
 

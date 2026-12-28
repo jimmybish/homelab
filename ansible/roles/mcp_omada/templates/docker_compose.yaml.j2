@@ -8,10 +8,22 @@ services:
     restart: unless-stopped
     environment:
       - OMADA_BASE_URL={{ mcp_omada_api_base_url }}
-      - OMADA_CLIENT_ID={{ mcp_omada_client_id }}
-      - OMADA_CLIENT_SECRET={{ mcp_omada_client_secret }}
-      - OMADA_MCP_AUTH_TOKEN={{ mcp_omada_auth_token }}
+      - OMADA_CLIENT_ID_FILE=/run/secrets/client_id
+      - OMADA_CLIENT_SECRET_FILE=/run/secrets/client_secret
+      - OMADA_MCP_AUTH_TOKEN_FILE=/run/secrets/auth_token
       - OMADA_SITE_NAME={{ mcp_omada_site_name }}
       - OMADA_VERIFY_SSL={{ mcp_omada_verify_ssl }}
       - OMADA_MCP_PORT={{ mcp_omada_port }}
+    secrets:
+      - client_id
+      - client_secret
+      - auth_token
     network_mode: host
+
+secrets:
+  client_id:
+    file: "{{ mcp_omada_folder }}/secrets/client_id"
+  client_secret:
+    file: "{{ mcp_omada_folder }}/secrets/client_secret"
+  auth_token:
+    file: "{{ mcp_omada_folder }}/secrets/auth_token"

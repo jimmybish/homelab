@@ -59,8 +59,20 @@ from typing import Any, Optional
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+
+def _secret(name: str) -> str:
+    """Return a secret from the file named by <name>_FILE, or from <name> itself if that is unset."""
+    path = os.environ.get(f"{name}_FILE")
+    if path:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    return os.environ.get(name, "").strip()
+
+
 BASE_URL = os.environ.get("<SERVICE>_BASE_URL", "http://localhost:<port>")
-API_KEY = os.environ["<SERVICE>_API_KEY"]
+API_KEY = _secret("<SERVICE>_API_KEY")
+if not API_KEY:
+    raise RuntimeError("<SERVICE>_API_KEY or <SERVICE>_API_KEY_FILE is required")
 API_PREFIX = "/api/v1"  # adjust per service
 
 mcp = FastMCP("<Service>", host="0.0.0.0", port=<mcp_port>)
@@ -131,7 +143,7 @@ uvicorn>=0.30.0
 ```dockerfile
 FROM python:3.12-slim
 
-RUN groupadd -r mcp && useradd -r -g mcp -d /app -s /sbin/nologin mcp
+RUN groupadd -g <mcp_port> mcp && useradd -u <mcp_port> -g mcp -d /app -s /sbin/nologin mcp
 
 WORKDIR /app
 
@@ -147,7 +159,7 @@ EXPOSE <mcp_port>
 CMD ["python", "server.py"]
 ```
 
-- Always run as non-root (`USER mcp`)
+- Always run as non-root (`USER mcp`), with a fixed UID equal to the MCP port so the Ansible role can give that user its secret files
 - Copy `requirements.txt` before `server.py` for better layer caching
 - Use `python:3.12-slim` as the base image
 
@@ -164,6 +176,7 @@ Use the standard `ansible-role-scaffolding` and `ansible-docker-deployment` skil
 # Last Updated: <date>
 
 mcp_<service>_version: "latest"
+mcp_<service>_uid: <port>  # Must match the UID in mcp-server-<service>/Dockerfile
 mcp_<service>_port: <port>  # Pick an unused port after checking existing role vars and confirming the target host is not already listening on it
 
 # Target API connection
@@ -193,10 +206,18 @@ services:
     container_name: mcp-<service>
     restart: unless-stopped
     environment:
-      - <SERVICE>_API_KEY={{ <vault_api_key_var> }}
+      - <SERVICE>_API_KEY_FILE=/run/secrets/api_key
       - <SERVICE>_BASE_URL={{ mcp_<service>_api_base_url }}
+    secrets:
+      - api_key
     network_mode: host
+
+secrets:
+  api_key:
+    file: "{{ mcp_<service>_folder }}/secrets/api_key"
 ```
+
+- **Secrets are files, never environment variables** — anyone who can run `docker inspect` can read a container's environment. Store the value in OpenBAO; see `ansible/docs/openbao.md`.
 
 - **`network_mode: host`** — simplest networking. The MCP server can reach the target service at `localhost:<port>` and clients can reach the MCP server at `<host>:<mcp_port>`.
 - **No volumes** — MCP servers are stateless.
@@ -258,11 +279,21 @@ services:
   notify:
     - Start mcp_<service>
 
+- name: Write mcp-<service> secret files
+  ansible.builtin.include_tasks:
+    file: "{{ playbook_dir }}/tasks/mcp_secret_files.yaml"
+  vars:
+    _mcp_secret_folder: "{{ mcp_<service>_folder }}"
+    _mcp_secret_uid: "{{ mcp_<service>_uid }}"
+    _mcp_secret_notify: Start mcp_<service>
+    _mcp_secret_files:
+      api_key: "{{ <service>_api_key }}"
+
 - name: Deploy mcp-<service> docker-compose
   ansible.builtin.template:
     src: "templates/docker_compose.yaml.j2"
     dest: "{{ mcp_<service>_folder }}/docker-compose.yaml"
-    mode: '0644'
+    mode: '0640'
     owner: "{{ docker_user }}"
     group: "{{ docker_user }}"
     force: true

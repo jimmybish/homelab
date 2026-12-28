@@ -2,7 +2,7 @@
 # Research Notes - MCP Omada
 # Custom Python MCP server wrapping TP-Link Omada Software Controller 6.2.14 Open API
 # Docs: https://omada-northbound-docs.tplinkcloud.com/models/software/6.2.14/network/llms.txt
-# Auth: Organization-level OAuth 2.0 Client Credentials (vaulted in group_vars/all/vars.yaml)
+# Auth: Organization-level OAuth 2.0 Client Credentials (OpenBAO)
 # Scope: Hard-scoped to the "Home" site; covers site settings, devices, switches (standard + Agile Series ES),
 #        Wi-Fi APs, VLANs/LAN profiles, WLANs/SSIDs, and connected clients (no routing/gateway/WAN/VPN tools).
 # Last Updated: 2026-12-17
@@ -12,6 +12,9 @@ mcp_omada_version: "latest"
 
 # Port mapping (next sequential MCP port after tracearr=8850, sonarr=8851, radarr=8852)
 mcp_omada_port: 8853
+
+# Must match the UID in mcp-server-omada/Dockerfile
+mcp_omada_uid: 8853
 
 # Omada SDN Controller API connection (same host, direct access over self-signed HTTPS)
 mcp_omada_api_base_url: "https://localhost:8043"

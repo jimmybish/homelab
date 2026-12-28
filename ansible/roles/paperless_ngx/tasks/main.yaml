@@ -37,10 +37,12 @@
   ansible.builtin.template:
     src: "templates/docker_compose.yaml.j2"
     dest: "{{ paperless_ngx_folder }}/docker-compose.yaml"
-    mode: '0644'
+    mode: '0640'
     owner: "{{ docker_user }}"
     group: "{{ docker_user }}"
     force: true
+  no_log: true
+  diff: false
   notify:
     - Start Paperless
 

@@ -3,3 +3,9 @@
 # via inventory group_vars. Additional public keys authorised for the agent
 # user on specific hosts (e.g. the n8n copilot key on mgmt).
 os_configure_agent_extra_authorized_keys: []
+
+# Whether to create the AI-agent account ({{ agent_user }}) with its SSH key and
+# passwordless sudo. Set false in group_vars for hosts agents must not log in to
+# (e.g. openbao_host); those hosts also need their own ansible_user. This does not
+# remove an account that already exists. Also read by the docker role.
+os_configure_manage_agent_user: true
