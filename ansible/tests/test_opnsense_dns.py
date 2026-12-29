@@ -136,7 +136,24 @@ class OpnsenseDnsTests(unittest.TestCase):
         self.aliases["old"] = self.row("web", host="a")
         code, output = self.run_play()
         self.assertNotEqual(code, 0)
-        self.assertIn("proxy has no DNS record", output)
+        self.assertIn("proxy has no enabled DNS record", output)
+        self.assertEqual(self.writes, [])
+
+    def test_disabled_records_do_not_count_and_are_kept(self):
+        self.aliases["old"] = self.row("web", host="a")
+        self.aliases["off"] = {**self.row("web", host="p"), "enabled": "0"}
+        code, output = self.run_play()
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("old", self.aliases)
+        self.assertEqual(self.aliases["off"]["enabled"], "0")
+        self.assertEqual([row["enabled"] for row in self.aliases.values()
+                          if row["hostname"] == "web" and row["host"] == "p"], ["0", "1"])
+
+        self.hosts["p"]["enabled"] = "0"
+        self.aliases["old"] = self.row("web", host="a")
+        code, output = self.run_play()
+        self.assertNotEqual(code, 0)
+        self.assertIn("proxy has no enabled DNS record", output)
         self.assertEqual(self.writes, [])
 
     def test_rejected_changes_stop_the_run_and_keep_the_old_alias(self):

@@ -1,6 +1,7 @@
 ---
 # Shared task: make sure the deployment host has a DNS record (Unbound host override) in
-# OPNsense. An existing record is left alone, even if its address differs.
+# OPNsense. An existing record is left alone, even if its address differs. Disabled records
+# don't resolve, so they don't count.
 #
 # Required input variables:
 #   _dns_configure  - master flag to enable/disable DNS configuration (bool)
@@ -18,6 +19,7 @@
       {{ _dns_overrides.json.rows | default([])
          | selectattr('hostname', 'equalto', _dns_host)
          | selectattr('domain', 'equalto', internal_domain)
+         | selectattr('enabled', 'in', ['1', 1, true])
          | list | length == 0 }}
   module_defaults:
     ansible.builtin.uri:

@@ -54,7 +54,9 @@ openbao_client_hosts:
   - "{{ groups['proxy_host'][0] }}"
   - "{{ groups['grafana_host'][0] }}"
 
-openbao_configure_dns: true
+# Off when rebuilding with HOMELAB_BAO=off: the router's API key is in OpenBAO, and the
+# DNS name already exists.
+openbao_configure_dns: "{{ lookup('ansible.builtin.env', 'HOMELAB_BAO') | lower != 'off' }}"
 openbao_configure_proxy: true
 openbao_configure_homepage: true
 
