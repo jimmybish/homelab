@@ -177,7 +177,7 @@
 # --- Firewall (honcho source-pinning precedent) -----------------------------
 # Never open the shim port to Anywhere. Delete the stale anywhere variant
 # first (in case an earlier pass added one), then allow only the vaulted LAN
-# CIDR. LAN-internal clients on the same subnet need no rule (pfSense trusted
+# CIDR. LAN-internal clients on the same subnet need no rule (OPNsense trusted
 # LAN), matching the honcho posture.
 - name: Remove legacy Anywhere llm_shim rule
   community.general.ufw:

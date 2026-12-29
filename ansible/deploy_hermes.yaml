@@ -5,7 +5,7 @@
 # SCOPE GUARD: this playbook must never restart or otherwise touch the
 # hermes-gateway process on the hermes host — a gateway restart reaps the
 # dispatcher and workers in the same cgroup. The role delegates to the proxy
-# host, the homepage host, and localhost/pfSense. The on-host work is the
+# host, the homepage host, and localhost/OPNsense. The on-host work is the
 # read-only listen-port validation plus the UFW converge for THIS role's
 # port only (proxy-source allow, legacy Anywhere tuple deletes). It does
 # not restart any hermes-host service and does not touch unrelated rules.
@@ -43,7 +43,7 @@
   # ordinary task failure the strategy skips the remaining tasks for the
   # failed host — including that flush — so without force_handlers a
   # queued `Restart Swag Internal` (e.g. the SWAG vhost template was
-  # already written, then a later pfSense task fails) would never fire
+  # already written, then a later OPNsense task fails) would never fire
   # until a future successful run, which no longer notifies for the
   # unchanged template, leaving NGINX serving stale config. With
   # force_handlers the queued handlers still run at end of play for the

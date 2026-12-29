@@ -795,8 +795,8 @@
       tags:
         - kanban_ui
 
-# 6. DNS configuration (shared pfSense tasks) — also before verification:
-# kanban.<internal_domain> must resolve (via pfSense) for the HTTPS base.
+# 6. DNS configuration (shared OPNsense tasks) — also before verification:
+# kanban.<internal_domain> must resolve (via OPNsense) for the HTTPS base.
 - name: Ensure deployment host DNS override exists
   # ROUND-9 FINDING 4373043568: an include-level `tags:` only tags the
   # include task itself; tasks loaded from the dynamic file stay untagged,
@@ -808,7 +808,7 @@
   # their own, so the union stays a single kanban_ui tag with no
   # double-counting.
   ansible.builtin.include_tasks:
-    file: "{{ playbook_dir }}/tasks/pfsense_dns_ensure_host_override.yaml"
+    file: "{{ playbook_dir }}/tasks/opnsense_dns_ensure_host_override.yaml"
     apply:
       tags:
         - kanban_ui
@@ -825,7 +825,7 @@
   # (re)created on a tagged run. Include-level tags retained for the
   # include itself; the shared file has no tags, so no double-counting.
   ansible.builtin.include_tasks:
-    file: "{{ playbook_dir }}/tasks/pfsense_dns_create_alias.yaml"
+    file: "{{ playbook_dir }}/tasks/opnsense_dns_create_alias.yaml"
     apply:
       tags:
         - kanban_ui

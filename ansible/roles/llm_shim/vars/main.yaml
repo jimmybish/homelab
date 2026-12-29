@@ -18,7 +18,7 @@
 # @wt/t_b8583624 (LAN-only publish on the host LAN address, UFW source
 # pinning over a vaulted CIDR, health/listener assertions).
 #
-# LAN-only service (pinned): no SWAG proxy, no pfSense DNS (honcho_configure_
+# LAN-only service (pinned): no SWAG proxy, no OPNsense DNS (honcho_configure_
 # proxy=false precedent). Clients use http://<LAN IP>:4000 directly. The
 # published port binds ansible_default_ipv4 only, never 0.0.0.0.
 

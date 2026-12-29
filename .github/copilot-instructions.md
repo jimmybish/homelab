@@ -8,7 +8,7 @@ This is a homelab infrastructure-as-code repository managed with Ansible. It dep
 - No `ansible.cfg` exists — **always** pass `-i inventory.yaml` when running playbooks
 - Standard run command: `ansible-playbook -i inventory.yaml <playbook>.yaml`
 - Reverse proxy is SWAG with two instances: `swag_internal` (LAN) and `swag_external` (internet)
-- DNS is managed via pfSense API
+- DNS is managed via OPNsense API
 - Homepage dashboard aggregates all services
 - Proxmox hosts the VMs and LXC containers
 

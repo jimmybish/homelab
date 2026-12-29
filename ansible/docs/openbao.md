@@ -146,6 +146,9 @@ HOMELAB_BAO=off ansible-playbook -i inventory.yaml deploy_openbao.yaml \
 rm /dev/shm/openbao-bootstrap.json
 ```
 
+`HOMELAB_BAO=off` also skips DNS, because the router's API key is in OpenBAO. If the
+`openbao` name is missing, run `deploy_openbao.yaml` again once secrets load normally.
+
 ## Restore a snapshot
 
 Snapshots are taken daily at 04:15 into `/var/backups/openbao` and reach PBS with the VM.

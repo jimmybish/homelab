@@ -23,7 +23,7 @@
 # Volumes: /cache (downloaded models). Container runs as root.
 # No database, cache or sidecars. No proxy, DNS alias or Homepage entry: the
 # Immich server is pointed straight at http://sparky:3003 (Settings > Machine
-# Learning). Sparky already has a pfSense host override.
+# Learning). Sparky already has an OPNsense host override.
 
 immich_ml_source_repo: volschin/immich
 immich_ml_source_commit: 5607bfce135b262797b657aec573dadcf8bb2f70

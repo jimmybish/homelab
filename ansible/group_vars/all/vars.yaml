@@ -83,6 +83,9 @@ internal_guacamole_url: "https://guacamole.{{ internal_domain }}"
 
 internal_pfsense_url: "https://pfsense.{{ internal_domain }}"
 
+# Direct to the router, not through the proxy: the proxy itself needs DNS.
+opnsense_api_url: "https://{{ groups['opnsense_host'][0] }}/api"
+
 internal_plex_url: "https://plex.{{ internal_domain }}:32400"
 
 internal_radarr_url: "https://radarr.{{ internal_domain }}"

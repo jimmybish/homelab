@@ -276,7 +276,7 @@ ansible-playbook -i inventory.yaml deploy_grafana.yaml --tags homepage
 | `paperless_host` | docker-2 | deploy_paperless |
 | `n8n_host` | docker-2 | deploy_n8n |
 | `maintainerr_host` | docker-2 | deploy_maintainerr |
-| `pfsense_host` | router | DNS API operations (delegated) |
+| `opnsense_host` | router | DNS API operations (delegated) |
 
 ### Troubleshooting
 

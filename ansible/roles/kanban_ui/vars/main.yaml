@@ -94,7 +94,7 @@
 #   warnings are unaffected. Worker spawn via /dispatch cannot run inside
 #   this slim image either way (the image ships only the pinned web deps),
 #   which matches the POC's effective behavior.
-# - The UI is served behind SWAG Internal + pfSense DNS at
+# - The UI is served behind SWAG Internal + OPNsense DNS at
 #   https://kanban.<internal_domain> per the new-service runbook (proxy,
 #   DNS, Homepage phases). The /events WebSocket gate is cookie AND an
 #   exact Origin match (PR review comment 4244239544: SameSite=strict is

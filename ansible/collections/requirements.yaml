@@ -9,6 +9,9 @@ collections:
   - name: community.crypto
     version: ">=2.22.0"
     source: https://galaxy.ansible.com
+  - name: ansible.utils
+    version: ">=4.1.0"
+    source: https://galaxy.ansible.com
   - name: ansible.posix
     version: ">=1.5.4"
     source: https://galaxy.ansible.com
