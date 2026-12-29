@@ -1,0 +1,108 @@
+# Seeded by Ansible (roles/frigate), then managed in the Frigate UI.
+mqtt:
+  enabled: false
+
+auth:
+  cookie_secure: true
+  failed_login_rate_limit: "1/second;5/minute;20/hour"
+  trusted_proxies:
+    - {{ hostvars[groups['proxy_host'][0]].ansible_facts.default_ipv4.address }}/32
+
+detectors:
+  ov:
+    type: openvino
+    device: GPU
+
+model:
+  width: 300
+  height: 300
+  input_tensor: nhwc
+  input_pixel_format: bgr
+  path: /openvino-model/ssdlite_mobilenet_v2.xml
+  labelmap_path: /openvino-model/coco_91cl_bkgr.txt
+
+ffmpeg:
+  hwaccel_args: {{ frigate_hwaccel_preset }}
+  output_args:
+    # Camera G.711 audio cannot be stored in MP4 without transcoding.
+    record: preset-record-generic-audio-aac
+
+detect:
+  enabled: true
+  fps: 5
+
+objects:
+  track:
+{% for object in frigate_track_objects %}
+    - {{ object }}
+{% endfor %}
+
+record:
+  enabled: true
+  continuous:
+    days: {{ frigate_record_continuous_days }}
+  motion:
+    days: {{ frigate_record_motion_days }}
+  alerts:
+    retain:
+      days: {{ frigate_record_event_days }}
+  detections:
+    retain:
+      days: {{ frigate_record_event_days }}
+
+snapshots:
+  enabled: true
+  retain:
+    default: {{ frigate_snapshot_days }}
+
+# Live view only connects to a camera while someone is watching.
+# go2rtc needs a URL-encoded password; Frigate encodes its own camera inputs.
+go2rtc:
+  streams:
+{% for camera in frigate_cameras %}
+{% set env = 'FRIGATE_' ~ camera.name | upper %}
+{% for stream, path in [('main', camera.main_path), ('sub', camera.sub_path)] %}
+    {{ camera.name }}_{{ stream }}:
+      - "rtsp://{{ '{' ~ env ~ '_USER}' }}:{{ '{' ~ env ~ '_PASSWORD_URL}' }}@{{ camera.host }}:554{{ path }}"
+      - "ffmpeg:{{ camera.name }}_{{ stream }}#audio=aac"
+{% endfor %}
+{% endfor %}
+
+cameras:
+{% for camera in frigate_cameras %}
+{% set env = 'FRIGATE_' ~ camera.name | upper %}
+{% set rtsp = 'rtsp://{' ~ env ~ '_USER}:{' ~ env ~ '_PASSWORD}@' ~ camera.host ~ ':554' %}
+  {{ camera.name }}:
+{% if camera.friendly_name is defined %}
+    friendly_name: {{ camera.friendly_name | to_json }}
+{% endif %}
+    ffmpeg:
+      inputs:
+        - path: "{{ rtsp }}{{ camera.main_path }}"
+          roles:
+            - record
+        - path: "{{ rtsp }}{{ camera.sub_path }}"
+          roles:
+            - detect
+    live:
+      streams:
+{% for stream in (['sub', 'main'] if camera.live_default | default('main') == 'sub' else ['main', 'sub']) %}
+        {{ stream | capitalize }}: {{ camera.name }}_{{ stream }}
+{% endfor %}
+{% if camera.detect_width is defined %}
+    detect:
+      width: {{ camera.detect_width }}
+      height: {{ camera.detect_height }}
+{% endif %}
+{% if camera.ptz | default(false) %}
+    onvif:
+      host: {{ camera.host }}
+      port: {{ camera.onvif_port }}
+      user: "{{ '{' ~ env ~ '_USER}' }}"
+      password: "{{ '{' ~ env ~ '_PASSWORD}' }}"
+      # Camera clocks are not synchronised, which breaks ONVIF digest auth.
+      ignore_time_mismatch: true
+{% endif %}
+{% endfor %}
+
+version: 0.18-0

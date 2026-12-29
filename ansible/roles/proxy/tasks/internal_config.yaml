@@ -20,16 +20,6 @@
   notify:
     - Start Swag
 
-- name: Deploy Frigate config
-  ansible.builtin.template:
-    src: "templates/internal/frigate.subdomain.conf.j2"
-    dest: "{{ proxy_folder }}/internal/nginx/proxy-confs/frigate.subdomain.conf"
-    mode: '0644'
-    owner: "{{ docker_user }}"
-    group: "{{ docker_user }}"
-  notify:
-    - Start Swag
-
 # - name: Deploy GHES config
 #   ansible.builtin.template:
 #     src: "templates/internal/ghes.subdomain.conf.j2"
@@ -51,6 +41,7 @@
     - Start Swag
 
 # Homepage config is now managed by the homepage role
+# Frigate config is now managed by the frigate role
 # Jellyfin and Jellyseerr configs are now managed by the jellyfin role
 # Overseerr and Tautulli configs are now managed by the plex role
 

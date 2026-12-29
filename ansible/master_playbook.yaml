@@ -57,6 +57,9 @@
 - name: Deploy Bambuddy
   ansible.builtin.import_playbook: deploy_bambuddy.yaml
 
+- name: Deploy Frigate
+  ansible.builtin.import_playbook: deploy_frigate.yaml
+
 - name: Deploy SearXNG
   ansible.builtin.import_playbook: deploy_searxng.yaml
 
