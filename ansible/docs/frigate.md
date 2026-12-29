@@ -12,7 +12,9 @@ Stored in OpenBAO under `homelab/ansible/frigate`, one pair per camera, numbered
 last octet of its address (11, 12 and 13):
 
 - `frigate_camera_<n>_user`: letters, digits, `_` or `-` only
-- `frigate_camera_<n>_password`: no whitespace
+- `frigate_camera_<n>_password`: no whitespace, including a trailing line break
+
+Camera names in `roles/frigate/vars/main.yaml` use lowercase letters, digits and `_` only.
 
 After changing one, rerun the playbook. It recreates the container with the new login.
 

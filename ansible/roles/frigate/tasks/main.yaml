@@ -9,16 +9,15 @@
     frigate_missing_secrets: >-
       {{ frigate_required_secrets | reject('in', query('ansible.builtin.varnames', '^frigate_camera_')) | list }}
 
-- name: Validate camera definitions
+# \Z rather than $, which would also accept a trailing newline. no_log hides any
+# failure message, so the task name says where the rules are.
+- name: Validate camera names and logins (rules in docs/frigate.md)
   ansible.builtin.assert:
     that:
       - frigate_cameras | length > 0
-      - frigate_cameras | map(attribute='name') | reject('match', '^[a-z0-9_]+$') | list | length == 0
-      - frigate_cameras | map(attribute='user') | reject('match', '^[A-Za-z0-9_-]+$') | list | length == 0
-      - frigate_cameras | map(attribute='password') | select('match', '^\\S+$') | list | length == frigate_cameras | length
-    fail_msg: >-
-      Each camera needs a name (a-z, 0-9, _), user (letters, digits, _ or -)
-      and a password without whitespace. See docs/frigate.md.
+      - frigate_cameras | map(attribute='name') | reject('match', '^[a-z0-9_]+\\Z') | list | length == 0
+      - frigate_cameras | map(attribute='user') | reject('match', '^[A-Za-z0-9_-]+\\Z') | list | length == 0
+      - frigate_cameras | map(attribute='password') | select('match', '^\\S+\\Z') | list | length == frigate_cameras | length
     quiet: true
   no_log: true
 
