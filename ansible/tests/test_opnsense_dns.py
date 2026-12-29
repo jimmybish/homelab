@@ -39,6 +39,7 @@ class OpnsenseDnsTests(unittest.TestCase):
         self.aliases = {"x": self.row("unrelated", host="p")}
         self.writes = []
         self.reject = set()
+        self.apply()
         test = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -68,7 +69,16 @@ class OpnsenseDnsTests(unittest.TestCase):
 
     @staticmethod
     def row(hostname, domain="lan.test", **extra):
-        return {"hostname": hostname, "domain": domain, "enabled": "1", **extra}
+        return {"hostname": hostname, "domain": domain, "enabled": "1", "rr": "A", **extra}
+
+    def apply(self):
+        """Serve the saved records. Until this runs, changes are saved but don't resolve."""
+        hosts = {key: row for key, row in self.hosts.items() if row["enabled"] == "1"}
+        rows = [(row, row["server"]) for row in hosts.values()]
+        rows += [(row, hosts[row["host"]]["server"]) for row in self.aliases.values()
+                 if row["enabled"] == "1" and row["host"] in hosts]
+        self.served = [{"name": f"{row['hostname']}.{row['domain']}.", "rrtype": "A", "value": address}
+                       for row, address in rows]
 
     def answer(self, path, body):
         """Like OPNsense, report failures in the body of an HTTP 200."""
@@ -76,6 +86,8 @@ class OpnsenseDnsTests(unittest.TestCase):
         table = self.hosts if "override" in path else self.aliases
         if action.startswith("search"):
             return {"rows": [{"uuid": key, **value} for key, value in table.items()]}
+        if action == "listlocaldata":
+            return {"status": "ok", "data": self.served}
         self.writes.append(action)
         if action in self.reject:
             return {"result": "failed", "status": "failed", "validations": {"host": "mock says no"}}
@@ -85,6 +97,7 @@ class OpnsenseDnsTests(unittest.TestCase):
             return {"result": "saved", "uuid": uuid}
         if action.startswith("del"):
             return {"result": "deleted" if table.pop(path.rsplit("/", 1)[1], None) else "not found"}
+        self.apply()
         return {"status": "ok"}
 
     def run_play(self, *arguments, **variables):
@@ -124,6 +137,7 @@ class OpnsenseDnsTests(unittest.TestCase):
     def test_moves_an_alias_and_leaves_others_alone(self):
         self.aliases["old"] = self.row("web", host="a")
         self.aliases["other"] = self.row("web", domain="elsewhere.test", host="a")
+        self.apply()
         code, output = self.run_play()
         self.assertEqual(code, 0, output)
         self.assertEqual(self.parents("web"), ["p"])
@@ -156,6 +170,39 @@ class OpnsenseDnsTests(unittest.TestCase):
         self.assertIn("proxy has no enabled DNS record", output)
         self.assertEqual(self.writes, [])
 
+    def test_failed_apply_is_retried(self):
+        def web():
+            return sorted(row["value"] for row in self.served if row["name"] == "web.lan.test.")
+
+        moves = {
+            "new host and alias": (False, {}, "192.0.2.10"),
+            "moved alias": (True, {"old": "a"}, "192.0.2.1"),
+            "duplicate alias": (True, {"old": "a", "good": "p"}, "192.0.2.1"),
+        }
+        for name, (proxied, aliases, address) in moves.items():
+            with self.subTest(name):
+                self.hosts.pop("a", None)
+                if proxied:
+                    self.hosts["a"] = self.row("app-1", server="192.0.2.10")
+                self.aliases = {key: self.row("web", host=host) for key, host in aliases.items()}
+                self.apply()
+                self.reject = {"reconfigure"}
+                self.assertNotEqual(self.run_play(proxied=proxied)[0], 0)
+                self.assertNotEqual(web(), [address])
+
+                self.assertNotEqual(self.run_play(proxied=proxied)[0], 0)
+                self.assertEqual(self.writes, ["reconfigure"])
+                self.reject = set()
+                code, output = self.run_play("--check", proxied=proxied)
+                self.assertEqual((code, self.writes), (0, []), output)
+                self.assertIn("Would apply saved changes to", output)
+
+                code, output = self.run_play(proxied=proxied)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(web(), [address])
+                self.assertEqual(self.run_play(proxied=proxied)[0], 0)
+                self.assertEqual(self.writes, [])
+
     def test_rejected_changes_stop_the_run_and_keep_the_old_alias(self):
         self.aliases["old"] = self.row("web", host="a")
         self.reject = {"add_host_alias"}
@@ -169,7 +216,7 @@ class OpnsenseDnsTests(unittest.TestCase):
     def test_bad_credentials_are_reported_without_changes(self):
         code, output = self.run_play(mcp_opnsense_api_key="wrong")
         self.assertNotEqual(code, 0)
-        self.assertIn("Could not read DNS records from OPNsense (HTTP 401)", output)
+        self.assertIn("Could not read DNS records from OPNsense (HTTP 401 and 401)", output)
         self.assertEqual(self.writes, [])
 
     def test_dedicated_key_replaces_the_mcp_key(self):
