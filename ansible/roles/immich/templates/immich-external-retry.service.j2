@@ -1,0 +1,42 @@
+[Unit]
+# Startup retry for the Immich external library (PR #27 post-merge Copilot
+# re-review, kanban card t_639a1e3c).
+#
+# dockerd mounts the docker-local NFS volume photos-external when
+# immich_server is started; if the NAS export is unavailable then, the start
+# fails in the volume mount, the container stays "created", and
+# restart: unless-stopped never retries it (verified live on docker-1:
+# RestartCount stays 0). Docker's restart policy cannot recover the stack
+# after a NAS outage; this oneshot is the external retry mechanism. It
+# re-runs "docker compose up -d" for the stack ONLY when the server is not
+# converged (not running, or running without /photos-external in its
+# mountinfo), and exits 0 in every branch so a down NAS never leaves a
+# failed unit behind; the paired timer re-fires until the export returns.
+#
+# Activation wiring mirrors the kanban-ui-docker-user.service precedent
+# (roles/kanban_ui, PR#13 round-8): systemd dependency edges are
+# forward-only for activation, so docker.service gains
+# Wants=immich-external-retry.service via the docker.service.d drop-in
+# installed by the role; After=/Requires= here only supply ordering and
+# stop propagation.
+#
+# Managed by Ansible (roles/immich); do not edit on the host.
+Description=Retry Immich startup when the external NFS library mount failed
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# The script is a silent no-op while the stack is converged, so every tick
+# (boot, daemon restart, timer) is touch-free and idempotent.
+Environment=IMMICH_STACK_DIR={{ immich_parent_folder }}
+Environment=IMMICH_CONTAINER=immich_server
+ExecStart={{ immich_external_retry_script_path }}
+# Bound on top of the script's own compose timeout: a soft NFS mount to a
+# dead NAS gives up after ~2 minutes (timeo=600,retrans=2) and the script
+# caps compose at 240s; 300s of headroom keeps a hung tick from piling up
+# behind the timer.
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

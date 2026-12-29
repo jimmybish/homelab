@@ -13,7 +13,7 @@
   ansible.builtin.template:
     src: "templates/internal/proxy-internal.conf.j2"
     dest: "{{ proxy_folder }}/internal/nginx/proxy.conf"
-    mode: '0644'
+    mode: '0664'
     owner: "{{ docker_user }}"
     group: "{{ docker_user }}"
     force: true
@@ -34,7 +34,7 @@
   ansible.builtin.template:
     src: "templates/internal/homeassistant.subdomain.conf.j2"
     dest: "{{ proxy_folder }}/internal/nginx/proxy-confs/homeassistant.subdomain.conf"
-    mode: '0644'
+    mode: '0664'
     owner: "{{ docker_user }}"
     group: "{{ docker_user }}"
   notify:
@@ -49,7 +49,7 @@
   ansible.builtin.template:
     src: "templates/internal/pfsense.subdomain.conf.j2"
     dest: "{{ proxy_folder }}/internal/nginx/proxy-confs/pfsense.subdomain.conf"
-    mode: '0644'
+    mode: '0664'
     owner: "{{ docker_user }}"
     group: "{{ docker_user }}"
   notify:
@@ -59,7 +59,7 @@
   ansible.builtin.template:
     src: "templates/internal/proxmox.subdomain.conf.j2"
     dest: "{{ proxy_folder }}/internal/nginx/proxy-confs/proxmox.subdomain.conf"
-    mode: '0644'
+    mode: '0664'
     owner: "{{ docker_user }}"
     group: "{{ docker_user }}"
   notify:

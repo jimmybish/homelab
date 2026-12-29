@@ -1,0 +1,18 @@
+[Unit]
+# Periodic re-fire for immich-external-retry.service (PR #27 post-merge
+# Copilot re-review, kanban card t_639a1e3c). OnBootSec gives dockerd and
+# the NAS export a head start after boot; OnUnitInactiveSec keeps asking
+# every interval after each completed tick (never overlapping, so a slow
+# compose attempt cannot stack ticks). While the stack is healthy each tick
+# is a silent no-op, so this is a cheap watchdog, not a poll of the NAS.
+# Managed by Ansible (roles/immich); do not edit on the host.
+Description=Re-fire the Immich external-library startup retry
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=5min
+# Batch with other timers; ticks are not second-accurate work.
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

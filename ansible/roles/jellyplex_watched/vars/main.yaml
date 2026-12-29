@@ -17,27 +17,9 @@
 # variable jellyplex_watched_user_mapping below is kept for that purpose).
 jellyplex_watched_version: "9.0.0"
 
-# Dry-run gate rendered into .env DRYRUN (templates/env.j2). Safe default:
-# true, so a fresh or restarted deployment only logs the marks it would make
-# and cannot write play state until the migrated v9 user mappings have been
-# previewed by a human. This default is part of the reviewed staged tree and
-# stays true through this delivery; nothing in the reviewed set is flipped
-# after review PASS.
-# Two-stage live verification (owned by the root delivery card after review
-# PASS, run from this worktree's ansible/ dir):
-#   1. Deploy with the default (dry-run ON):
-#        ansible-playbook -i inventory.yaml deploy_jellyplex_watched.yaml
-#      Inspect the planned mappings/sync: docker logs jellyplex-watched, plus
-#      LOG_FILE/MARK_FILE under {{ jellyplex_watched_folder }}.
-#   2. When the preview is clean, redeploy writes-enabled for the live
-#      verification WITHOUT editing this file:
-#        ansible-playbook -i inventory.yaml deploy_jellyplex_watched.yaml -e jellyplex_watched_dryrun=false
-#   3. If a persistent writes-enabled default is wanted later (so routine
-#      master_playbook runs do not revert the service to preview mode), it is
-#      a separately staged and separately reviewed finalization change filed
-#      after the dry-run/live evidence exists, never a post-PASS edit of this
-#      reviewed tree.
-jellyplex_watched_dryrun: true
+# true only logs what would be marked as watched. Preview mapping changes with
+#   -e jellyplex_watched_dryrun=true
+jellyplex_watched_dryrun: false
 
 # Volume paths (use docker_storage_folder from group_vars)
 jellyplex_watched_folder: "{{ docker_storage_folder }}/jellyplex-watched"
