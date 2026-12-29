@@ -102,7 +102,5 @@ frigate_cameras:
 
 frigate_configure_homepage: true
 frigate_configure_proxy: true
-# The shared pfsense_dns_* tasks return 404 since the router moved to OPNsense.
-# Enable once their OPNsense replacements are merged.
-frigate_configure_dns: false
+frigate_configure_dns: true
 frigate_is_proxied: true
