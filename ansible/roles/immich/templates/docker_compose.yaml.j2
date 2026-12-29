@@ -14,13 +14,9 @@
 # role) when the volume is created, so there is no host-side fstab entry, no
 # bind-propagation (rprivate) boot race, and nothing in /etc/docker-storage
 # for this share.
-# Tradeoff (accepted by Jimmy 2026-11-09, round 13): docker creates NFS
-# volumes at container-create time, so if the NAS /Photos export is rejected
-# or unreachable, immich_server creation fails and it sits in a restart loop
-# until the export returns. The live export has been reachable from this
-# host since the round-12 probe (findmnt shows the ro nfs mount), so the
-# degraded case is an availability regression only while the NAS is down,
-# same failure class as Jellyfin's mytv/mymovies volumes.
+# If the NAS export is down when immich_server starts, the mount fails and Docker's
+# restart policy does not retry it. immich-external-retry.timer (installed by this
+# role) starts it again every 5 minutes until it recovers.
 
 name: immich
 

@@ -1,0 +1,11 @@
+# Managed by Ansible (roles/immich).
+[Unit]
+Description=Re-fire the Immich external-library startup retry
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

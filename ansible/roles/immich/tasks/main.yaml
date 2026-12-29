@@ -249,6 +249,71 @@
   when:
     - immich_legacy_fstab_present | bool
 
+# Recovers Immich after a NAS outage; see files/immich-external-retry.sh.
+- name: Install the external library retry script
+  ansible.builtin.copy:
+    src: immich-external-retry.sh
+    dest: "{{ immich_external_retry_script_path }}"
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Install the external library retry service
+  ansible.builtin.template:
+    src: immich-external-retry.service.j2
+    dest: /etc/systemd/system/immich-external-retry.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: immich_retry_service
+
+- name: Install the external library retry timer
+  ansible.builtin.copy:
+    src: immich-external-retry.timer
+    dest: /etc/systemd/system/immich-external-retry.timer
+    owner: root
+    group: root
+    mode: '0644'
+  register: immich_retry_timer
+
+- name: Ensure the Docker drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Run the retry whenever Docker starts
+  ansible.builtin.copy:
+    src: 60-immich-external-retry.conf
+    dest: /etc/systemd/system/docker.service.d/60-immich-external-retry.conf
+    owner: root
+    group: root
+    mode: '0644'
+  register: immich_retry_dropin
+
+# A dry run on a new host can't enable units it hasn't written.
+- name: Enable the external library retry
+  when: not (ansible_check_mode and (immich_retry_service is changed or immich_retry_timer is changed))
+  block:
+    - name: Reload systemd for the retry units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: immich_retry_service is changed or immich_retry_timer is changed or immich_retry_dropin is changed
+
+    # Not started here: a finished oneshot is inactive, so it would run on every deploy.
+    - name: Enable the retry service
+      ansible.builtin.systemd_service:
+        name: immich-external-retry.service
+        enabled: true
+
+    - name: Enable and start the retry timer
+      ansible.builtin.systemd_service:
+        name: immich-external-retry.timer
+        enabled: true
+        state: started
+
 # Check if Immich port is open and listening
 - name: Check if Immich port is open and listening
   community.general.listen_ports_facts:

@@ -67,7 +67,7 @@
   ansible.builtin.template:
     src: maintainerr.subdomain.conf.j2
     dest: "{{ proxy_folder }}/internal/nginx/proxy-confs/maintainerr.subdomain.conf"
-    mode: '0644'
+    mode: '0664'
   delegate_to: "{{ groups['proxy_host'][0] }}"
   notify:
     - Restart Swag Internal

@@ -76,7 +76,7 @@
       ansible.builtin.template:
         src: "templates/paperless.subdomain.conf.j2"
         dest: "{{ proxy_folder }}/internal/nginx/proxy-confs/paperless.subdomain.conf"
-        mode: '0644'
+        mode: '0664'
         owner: "{{ docker_user }}"
         group: "{{ docker_user }}"
       delegate_to: "{{ groups['proxy_host'][0] }}"

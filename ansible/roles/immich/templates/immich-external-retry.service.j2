@@ -1,0 +1,14 @@
+# Managed by Ansible (roles/immich).
+[Unit]
+Description=Retry Immich startup when the external NFS library mount failed
+After=docker.service
+
+[Service]
+Type=oneshot
+# Not Requires=docker.service: the timer would start Docker after a deliberate stop.
+ExecCondition=/usr/bin/systemctl is-active --quiet docker.service
+ExecStart={{ immich_external_retry_script_path }}
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

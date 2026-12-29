@@ -189,7 +189,7 @@
   ansible.builtin.template:
     src: sonarr.subdomain.conf.j2
     dest: "{{ proxy_folder }}/internal/nginx/proxy-confs/sonarr.subdomain.conf"
-    mode: '0644'
+    mode: '0664'
   delegate_to: "{{ groups['proxy_host'][0] }}"
   notify:
     - Restart Swag Internal
@@ -199,7 +199,7 @@
   ansible.builtin.template:
     src: radarr.subdomain.conf.j2
     dest: "{{ proxy_folder }}/internal/nginx/proxy-confs/radarr.subdomain.conf"
-    mode: '0644'
+    mode: '0664'
   delegate_to: "{{ groups['proxy_host'][0] }}"
   notify:
     - Restart Swag Internal
@@ -209,7 +209,7 @@
   ansible.builtin.template:
     src: prowlarr.subdomain.conf.j2
     dest: "{{ proxy_folder }}/internal/nginx/proxy-confs/prowlarr.subdomain.conf"
-    mode: '0644'
+    mode: '0664'
   delegate_to: "{{ groups['proxy_host'][0] }}"
   notify:
     - Restart Swag Internal
@@ -219,7 +219,7 @@
   ansible.builtin.template:
     src: lidarr.subdomain.conf.j2
     dest: "{{ proxy_folder }}/internal/nginx/proxy-confs/lidarr.subdomain.conf"
-    mode: '0644'
+    mode: '0664'
   delegate_to: "{{ groups['proxy_host'][0] }}"
   notify:
     - Restart Swag Internal
@@ -229,7 +229,7 @@
   ansible.builtin.template:
     src: sabnzbd.subdomain.conf.j2
     dest: "{{ proxy_folder }}/internal/nginx/proxy-confs/sabnzbd.subdomain.conf"
-    mode: '0644'
+    mode: '0664'
   delegate_to: "{{ groups['proxy_host'][0] }}"
   notify:
     - Restart Swag Internal
@@ -239,7 +239,7 @@
   ansible.builtin.template:
     src: qbittorrent.subdomain.conf.j2
     dest: "{{ proxy_folder }}/internal/nginx/proxy-confs/qbittorrent.subdomain.conf"
-    mode: '0644'
+    mode: '0664'
   delegate_to: "{{ groups['proxy_host'][0] }}"
   notify:
     - Restart Swag Internal
