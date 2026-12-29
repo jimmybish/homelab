@@ -188,7 +188,7 @@ Use the Grafana MCP tools to query Loki logs. The Loki datasource UID is `P8E80F
 Available labels: `container_name`, `filename`, `host`, `hostname`, `job`, `level`, `source`, `syslog_identifier`, `transport`, `unit`.
 
 - `source` values: `docker`, `file`, `journal`
-- `container_name` IS available for most containers (e.g. `plex`, `sonarr`, `radarr`, `prowlarr`, `sabnzbd`, `tracearr`, `jellyfin`, `jellyseerr`, etc.)
+- `container_name` IS available for most containers (e.g. `plex`, `sonarr`, `radarr`, `prowlarr`, `sabnzbd`, `tracearr`, `jellyfin`, `seerr`, etc.)
 - **Plex logs are scraped from the log file**, so they appear under `{container_name="plex", source="file"}` — NOT `source="docker"`. Querying `{source="docker", host="jellyfin-lxc"}` returns nothing.
 - Arr stack containers on docker-2 generally appear under `{container_name="<service>"}` with `source="docker"`.
 

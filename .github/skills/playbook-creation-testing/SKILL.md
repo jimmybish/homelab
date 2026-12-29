@@ -272,7 +272,7 @@ ansible-playbook -i inventory.yaml deploy_grafana.yaml --tags homepage
 | `grafana_host` | docker-1 | deploy_grafana |
 | `plex_host` | jellyfin-lxc | deploy_plex |
 | `jellyfin_host` | jellyfin-lxc | deploy_jellyfin |
-| `jellyseerr_host` | proxy | deploy_jellyseerr |
+| `seerr_host` | proxy | deploy_seerr |
 | `paperless_host` | docker-2 | deploy_paperless |
 | `n8n_host` | docker-2 | deploy_n8n |
 | `maintainerr_host` | docker-2 | deploy_maintainerr |

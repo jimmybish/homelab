@@ -199,7 +199,7 @@ Check it with `systemctl status gb10-gpu-clock-cap` and `nvidia-smi --query-gpu=
 |------|----------|
 | `docker-1` | Sonarr, Radarr, Lidarr, Prowlarr, SABnzbd, qBittorrent, Grafana |
 | `docker-2` | Homepage, Paperless, N8N, Maintainerr, Tracearr, JellyPlex-Watched |
-| `proxy` | SWAG (internal + external), Overseerr, Jellyseerr |
+| `proxy` | SWAG (internal + external), Overseerr, Seerr |
 | `jellyfin-lxc` | Plex, Jellyfin |
 
 ---

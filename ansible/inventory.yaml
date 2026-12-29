@@ -103,8 +103,8 @@ plex_host:
   hosts:
     plex-lxc:
 
-# Jellyseerr
-jellyseerr_host:
+# Seerr
+seerr_host:
   hosts:
     proxy:
 

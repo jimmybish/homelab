@@ -1,0 +1,25 @@
+---
+# Research Notes - Seerr (successor to Jellyseerr/Overseerr)
+# Official Source: https://github.com/seerr-team/seerr
+# Image: ghcr.io/seerr-team/seerr (tags: latest = stable, vX.Y.Z, develop)
+# Docs: https://docs.seerr.dev/getting-started/docker/
+# Migration: https://docs.seerr.dev/migration-guide/ (Jellyseerr DB/settings migrate automatically on first start)
+# Default Port: 5055
+# Runtime: non-root (image default node 1000; overridden here to docker_user), requires `init: true`
+# Volume: /app/config (settings.json, db/, logs/)
+# Health endpoint: /api/v1/settings/public
+# Last Updated: 2026-12-29 (latest stable v3.5.2)
+
+seerr_version: "latest"
+
+# 5056 avoids the Overseerr port; the external SWAG config also targets 5056
+seerr_port: 5056
+
+# Compose file lives in the parent; app config/db/logs in the seerr subfolder
+seerr_parent_folder: "{{ docker_storage_folder }}/seerr"
+seerr_folder: "{{ seerr_parent_folder }}/seerr"
+
+# Feature flags (ALL true - service has web interface)
+seerr_configure_homepage: true    # ALWAYS true if web interface exists
+seerr_configure_proxy: true       # ALWAYS true if web interface exists
+seerr_configure_dns: true         # ALWAYS true if web interface exists
