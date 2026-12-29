@@ -1,0 +1,20 @@
+services:
+  seerr:
+    image: ghcr.io/seerr-team/seerr:{{ seerr_version }}
+    container_name: seerr
+    init: true
+    restart: unless-stopped
+    user: "{{ docker_user_puid }}:{{ docker_user_pgid }}"
+    environment:
+      - TZ={{ timezone }}
+      - LOG_LEVEL=info
+    ports:
+      - '{{ seerr_port }}:5055'
+    volumes:
+      - {{ seerr_folder }}:/app/config
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:5055/api/v1/settings/public || exit 1
+      start_period: 20s
+      timeout: 3s
+      interval: 15s
+      retries: 3

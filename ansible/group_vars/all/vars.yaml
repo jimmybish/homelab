@@ -63,7 +63,7 @@ internal_homeassistant_url: "https://homeassistant.{{ internal_domain }}"
 
 internal_jellyfin_url: "https://jellyfin.{{ internal_domain }}"
 
-internal_jellyseerr_url: "https://request.{{ internal_domain }}"
+internal_seerr_url: "https://request.{{ internal_domain }}"
 
 internal_wg_easy_url: "https://wg.{{ internal_domain }}"
 
@@ -253,8 +253,6 @@ proxy_folder: "{{ docker_storage_folder }}/swag"
 homepage_folder: "{{ docker_storage_folder }}/homepage"
 
 maintainerr_folder: "{{ docker_storage_folder }}/maintainerr"
-
-jellyseerr_folder: "{{ docker_storage_folder }}/jellyseerr"
 
 # Special case folders (not role-specific)
 scrypted_folder: "/share/nvr/scrypted"

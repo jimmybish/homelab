@@ -50,15 +50,16 @@
   notify:
     - Start Swag
 
-- name: Deploy Jellyseerr config
+- name: Deploy Seerr config to SWAG External
   ansible.builtin.template:
-    src: "templates/external/jellyseerr.subdomain.conf.j2"
-    dest: "{{ proxy_folder }}/external/nginx/proxy-confs/jellyseerr.subdomain.conf"
-    mode: '0644'
+    src: "templates/external/seerr.subdomain.conf.j2"
+    dest: "{{ proxy_folder }}/external/nginx/proxy-confs/seerr.subdomain.conf"
+    mode: '0664'
     owner: "{{ docker_user }}"
     group: "{{ docker_user }}"
+  when: proxy_deploy_external_seerr | default(false) | bool
   notify:
-    - Start Swag
+    - Restart Swag External
 
 - name: Deploy VirtuaJimmy webhook log format
   ansible.builtin.template:

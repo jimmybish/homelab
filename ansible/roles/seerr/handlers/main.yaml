@@ -1,8 +1,8 @@
 ---
-- name: Start Jellyseerr
+- name: Start Seerr
   become: false
   community.docker.docker_compose_v2:
-    project_src: "{{ jellyseerr_folder }}"
+    project_src: "{{ seerr_parent_folder }}"
     state: restarted
     remove_orphans: true
 
