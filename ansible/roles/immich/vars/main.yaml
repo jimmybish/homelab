@@ -52,7 +52,7 @@ immich_library_folder: "{{ immich_parent_folder }}/library"
 # run-785-era deploys.
 immich_external_library_folder: "{{ immich_parent_folder }}/photos-external"
 
-# Re-runs compose when the NAS was down at container start, which Docker's restart
+# Starts Immich again when the NAS was down at container start, which Docker's restart
 # policy never retries.
 immich_external_retry_script_path: /usr/local/sbin/immich-external-retry.sh
 

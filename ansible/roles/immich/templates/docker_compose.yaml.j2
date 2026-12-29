@@ -16,7 +16,7 @@
 # for this share.
 # If the NAS export is down when immich_server starts, the mount fails and Docker's
 # restart policy does not retry it. immich-external-retry.timer (installed by this
-# role) re-runs `docker compose up -d` here every 5 minutes until it recovers.
+# role) starts it again every 5 minutes until it recovers.
 
 name: immich
 
