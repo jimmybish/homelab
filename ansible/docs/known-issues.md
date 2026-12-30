@@ -21,7 +21,7 @@ hosts retained the same `gcr.io/cadvisor/cadvisor` digest.
 
 **Restoration / source of truth:** after approved scope unification on
 2026-11-11, `cadvisor_hosts` manages both deployment and scraping for docker-1,
-docker-2, proxy, Hermes, Sparky, and Nova. The obsolete three-host scrape-only
+docker-2, proxy, Hermes, Sparky, and Nova; immich-1 was added 2026-12-30. The obsolete three-host scrape-only
 group was removed after confirming it had no unrelated consumers. The Docker role pins the recovered
 v0.55.1 image digest
 `sha256:3de2bd5203120b866d74a9b283b2ffb8ec382fbf9dc321814700c6ea6f44ec57`,
@@ -167,6 +167,14 @@ Check it with `systemctl status gb10-gpu-clock-cap` and `nvidia-smi --query-gpu=
 
 - Avoid running `deploy_n8n.yaml` repeatedly in quick succession — each run triggers a workflow deactivate/reactivate cycle.
 - The `active: true` flag on the "Discord VirtuaJimmy" workflow entry (added 2026-04-22) ensures the workflow is always re-activated after deployment.
+
+---
+
+## Immich Won't Start: `bind source path does not exist`
+
+If the path is `/srv/immich-media/.immich-media-mounted`, the iSCSI library volume is not mounted on `immich-1`. This is a deliberate guard against writing uploads to the root disk.
+
+Restore the mount (`sudo mount /srv/immich-media`), then run `docker compose start` in `/etc/docker-storage/immich-stack`. The `immich-external-retry` timer does not cover this; it only handles the NFS photo share.
 
 ---
 

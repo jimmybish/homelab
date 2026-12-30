@@ -48,6 +48,7 @@ ubuntu:
     plex-lxc:
     proxy:
     nvr:
+    immich-1:
 
 # Match both VMID and inventory name, independent of node placement.
 # Add new Ubuntu VMs to both groups. Run os_setup.yaml then deploy_proxmox.yaml
@@ -64,6 +65,8 @@ ubuntu_qemu_guests:
       proxmox_vmid: 104
     nvr:
       proxmox_vmid: 106
+    immich-1:
+      proxmox_vmid: 110
     hermes:
       proxmox_vmid: 1000
 
@@ -77,6 +80,7 @@ cadvisor_hosts:
     hermes:
     sparky:
     nova:
+    immich-1:
 
 # All Debian hosts
 debian:
@@ -150,13 +154,10 @@ sonarr_host:
   hosts:
     docker-1:
 
-# Immich - dedicated deployment target group. Declared as the parent of
-# sonarr_host (children: sonarr_host) so membership tracks the media-stack
-# Docker host automatically (no hostname repeated here); deploy_immich.yaml
-# targets this group instead of borrowing sonarr_host.
+# Immich
 immich_host:
-  children:
-    sonarr_host:
+  hosts:
+    immich-1:
 
 # MCP Sonarr
 mcp_sonarr_host:

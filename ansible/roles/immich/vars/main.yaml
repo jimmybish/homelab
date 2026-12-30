@@ -2,34 +2,35 @@
 # Research and Documentation
 # Immich: https://immich.app/docs/
 # - High performance self-hosted photo and video management
-# - Official release compose (source of pins below, pulled 2026-10-03):
+# - Official release compose (source of pins below, pulled 2026-12-29):
 #   https://github.com/immich-app/immich/releases/latest/download/docker-compose.yml
 # - Env vars: https://immich.app/docs/install/environment-variables/
 #
-# DB image and valkey are sha256-pinned exactly as in the official release
-# compose. DB data, the ML model-cache, and the writable library all live on
-# LOCAL disk: Immich does not support NFS-backed Postgres, and the QNAP
-# /Photos export rejects writes from this host (run-761 evidence), so
-# UPLOAD_LOCATION (/data: uploads, thumbs, encoded-video, profile) is a
-# local bind mount. The NAS photo share (:{{ fs_photos }}) is mounted by
-# docker as the photos-external docker-local NFS driver volume, read-only,
-# for Immich's EXTERNAL LIBRARY feature (the per-user external path is
-# configured in the Immich admin UI).
+# Every image is sha256-pinned to the version in the official release compose.
+# DB data, thumbs and the ML model-cache live on the root disk (Immich
+# does not support NFS-backed Postgres). The rest of UPLOAD_LOCATION (/data:
+# uploads, encoded-video, profile, backups) is a dedicated iSCSI volume. The
+# NAS photo share (:{{ fs_photos }}) is mounted by docker as the photos-external
+# docker-local NFS driver volume, read-only, for Immich's EXTERNAL LIBRARY
+# feature (the per-user external path is configured in the Immich admin UI).
 
-# Application images are sha256-pinned to the exact reviewed release v3.3.5
-# (published 2026-10-21) instead of the mutable `release` tag, so server and
-# ML can never be deployed from different generations. The digests below are
-# the docker-content-digest values ghcr.io serves for the v3.3.5 manifest
-# lists, resolved from the registry on 2026-10-27. At pinning time `release`
-# still resolved to these same two digests, but the tag is upstream-controlled
-# and moves without notice; do not go back to it.
-immich_server_image: "ghcr.io/immich-app/immich-server:v3.3.5@sha256:485d546a2e31d6a8b4db8423fcba5c109de8c218d93410af115fd1ccfc4352a6"
-immich_ml_image: "ghcr.io/immich-app/immich-machine-learning:v3.3.5@sha256:5b28c9352c8374b8a1ed96fbdd8d6755fea6e43510ec43fdf6538aa02ea40f56"
-# Official postgres image tag (vectorchord); sha256 pinned per release compose
-immich_db_image: "ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23"
-# Valkey (Redis-compatible) digest taken from the same reviewed v3.3.5 release
-# compose (the previous 70739f85... pin predated this release)
-immich_redis_image: "docker.io/valkey/valkey:9@sha256:c123e3715db63d06d4ad6964884037aa0d5d4d703939b9929954112889708e1d"
+# Application images are sha256-pinned to release v4.0.1 (published 2026-12-21)
+# instead of the mutable `v4` tag, so server and ML can never be deployed from
+# different generations. Digests are the ghcr.io manifest lists, resolved
+# 2026-12-29. Read https://immich.app/blog before changing the major version.
+immich_server_image: "ghcr.io/immich-app/immich-server:v4.0.1@sha256:f77527b0defb6cb2a031913d654664096258383d80888cae77c15661b9593907"
+immich_ml_image: "ghcr.io/immich-app/immich-machine-learning:v4.0.1@sha256:0d8d2f2fcb6da353f4b1ed033300f96748b4a22153bea0d7c47f95053637ccc5"
+# v4 defaults to "v2", whose CLIP embeddings do not match the existing index or the
+# Sparky endpoint (roles/immich_ml), which only has the "main" models. To move to
+# v2, change both endpoints together, then rerun Smart Search for all assets.
+immich_ml_model_revision: main
+
+# This image refuses to start on a data folder from an older major version. Run the
+# same tag with -upgrade against the folder once first; it keeps the old cluster in
+# <old major>.bak. See https://immich.app/blog/v4-migration
+immich_db_image: "ghcr.io/immich-app/postgres:19-vectorchord1.5.0@sha256:a1c18549fff597b92a7b7dbe25aac3f0a284195b2ca49d89a5fb15a1a226e0c3"
+# Valkey digest from the v4.0.1 release compose
+immich_redis_image: "docker.io/valkey/valkey:9@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7"
 
 # External port (verified free on the target host at triage time)
 immich_port: 2283
@@ -38,11 +39,18 @@ immich_port: 2283
 immich_parent_folder: "{{ docker_storage_folder }}/immich-stack"
 immich_database_folder: "{{ immich_parent_folder }}/database"
 immich_model_cache_folder: "{{ immich_parent_folder }}/model-cache"
-# Writable library (UPLOAD_LOCATION /data) on local disk: the QNAP /Photos
-# export rejects writes from this host (run-761 evidence), so uploads,
-# thumbs, encoded-video and profile live here. The container runs as root
-# (no user: mapping in compose), so the role creates it root:<docker group>.
-immich_library_folder: "{{ immich_parent_folder }}/library"
+# Server /cache: re-downloadable data, wanted on fast local storage (new in v4)
+immich_server_cache_folder: "{{ immich_parent_folder }}/server-cache"
+# Kept off the iSCSI volume: the photo grid reads many small files, and NAS seek
+# time dominates. Immich can regenerate these. Allow about 5 GB per 10,000 photos.
+immich_thumbs_folder: "{{ immich_parent_folder }}/thumbs"
+# Writable library (UPLOAD_LOCATION /data): dedicated iSCSI volume, mounted by
+# the host with nofail.
+immich_library_folder: "/srv/immich-media"
+immich_library_mount_unit: 'srv-immich\x2dmedia.mount'
+# Only exists on the mounted volume, so its bind mount stops the server from
+# starting (and filling the root disk) when the volume is unavailable.
+immich_library_sentinel: "{{ immich_library_folder }}/.immich-media-mounted"
 # Residue path from the retired host-side NFS mount of the NAS photo share
 # (round-12 and earlier). Since round 13 the share is mounted by the docker
 # daemon itself as the photos-external docker-local NFS volume declared in

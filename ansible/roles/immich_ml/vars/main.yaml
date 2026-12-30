@@ -13,7 +13,9 @@
 # and the ORT >= 1.26 CUDA EP registration patch (immich-app/immich#30530).
 # Only the machine-learning/ directory is extracted from the commit tarball.
 # The fork tracks upstream main, so choose a commit whose ML API matches the
-# Immich server version that will use this endpoint.
+# Immich server version that will use this endpoint. The server's ML client is
+# unchanged from v3.3.5 to v4.0.1. This build only has the "main" model revision,
+# so roles/immich pins immich_ml_model_revision to match.
 #
 # CUDA 13.2.x / 13.3.0 do not build (CCCL bug); the Dockerfile pins 13.3.1.
 # The build compiles ORT from source (~30 min at 8 jobs, ~2 GB RAM per nvcc job).

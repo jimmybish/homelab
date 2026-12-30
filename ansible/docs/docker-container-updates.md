@@ -35,8 +35,8 @@ containers must survive the updater. See [the recovery runbook](known-issues.md#
 Source: `roles/docker/tasks/cadvisor.yaml`,
 `roles/docker/templates/cadvisor-compose.yaml.j2`, and the single digest pin in
 `roles/docker/vars/main.yaml`. Only `cadvisor_hosts` is managed (docker-1,
-docker-2, proxy, Hermes, Sparky, Nova). Following approved scope unification,
-this same group supplies Prometheus's six cAdvisor targets; there is no separate
+docker-2, proxy, Hermes, Sparky, Nova, immich-1). Following approved scope unification,
+this same group supplies Prometheus's cAdvisor targets; there is no separate
 scrape-only group. Self-host IP targeting and FQDN instance labels are unchanged.
 LXC hosts remain excluded.
 
@@ -80,7 +80,7 @@ reload it. Check mode previews files but does not execute validation or reload.
 Initial stack bootstrap retains the normal full role path (no running promtool
 to validate against); this tag is for an existing stack, not bootstrap.
 
-Verify six `up{job="cadvisor"}` series are 1, each exporter has named-container
+Verify every `cadvisor_hosts` member has an `up{job="cadvisor"}` series of 1, each exporter has named-container
 metrics, and `prometheus_config_last_reload_successful` is 1 with a fresh
 `prometheus_config_last_reload_success_timestamp_seconds`. Allow at least two
 15-second scrapes plus Grafana's evaluation interval before checking the

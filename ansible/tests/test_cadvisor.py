@@ -32,7 +32,7 @@ class CadvisorSourceTests(unittest.TestCase):
     def test_single_deployment_and_scrape_scope(self):
         inventory = yaml.safe_load((ANSIBLE / "inventory.yaml").read_text())
         self.assertEqual(set(inventory["cadvisor_hosts"]["hosts"]),
-                         {"docker-1", "docker-2", "proxy", "hermes", "sparky", "nova"})
+                         {"docker-1", "docker-2", "proxy", "hermes", "sparky", "nova", "immich-1"})
         self.assertNotIn("docker_vm_hosts", inventory)
         scrape = (ANSIBLE / "roles/grafana/templates/prometheus.yml.j2").read_text()
         self.assertIn("groups.get('cadvisor_hosts', [])", scrape)
@@ -43,7 +43,7 @@ class CadvisorSourceTests(unittest.TestCase):
             self.assertIn("inventory_hostname in groups.get('cadvisor_hosts', [])",
                           task["when"])
 
-    def test_rendered_six_scrapes_preserve_labels_and_self_ip(self):
+    def test_rendered_scrapes_preserve_labels_and_self_ip(self):
         inventory = yaml.safe_load((ANSIBLE / "inventory.yaml").read_text())
         hosts = list(inventory["cadvisor_hosts"]["hosts"])
         template = Environment(undefined=StrictUndefined).from_string(
@@ -56,7 +56,7 @@ class CadvisorSourceTests(unittest.TestCase):
                 internal_domain="example.internal"))
             job = next(j for j in config["scrape_configs"] if j["job_name"] == "cadvisor")
             targets = job["static_configs"]
-            self.assertEqual(len(targets), 6)
+            self.assertEqual(len(targets), len(hosts))
             for host, entry in zip(hosts, targets):
                 fqdn = f"{host}.example.internal:8089"
                 if host == self_host:
