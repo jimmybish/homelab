@@ -1,0 +1,49 @@
+---
+# Same pattern as roles/frigate/tasks/storage.yaml. Checks the live mount and
+# retries because the mount is nofail, so SSH can return before it.
+- name: Require the library volume to be mounted
+  ansible.builtin.command: "mountpoint {{ immich_library_folder }}"
+  register: immich_library_mountpoint
+  until: immich_library_mountpoint.rc == 0
+  retries: 6
+  delay: 5
+  changed_when: false
+  check_mode: false
+
+# Immich runs as root and creates its own subdirectories. Setgid lets the
+# docker group read the library; other local users get no access.
+- name: Set library volume permissions
+  ansible.builtin.file:
+    path: "{{ immich_library_folder }}"
+    state: directory
+    owner: root
+    group: "{{ docker_user }}"
+    mode: '2750'
+
+- name: Create library mount sentinel
+  ansible.builtin.copy:
+    content: "Required by the Immich server container. Do not delete.\n"
+    dest: "{{ immich_library_sentinel }}"
+    owner: root
+    group: "{{ docker_user }}"
+    mode: '0440'
+
+- name: Create Docker systemd drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/docker.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# The mount is nofail, so systemd does not otherwise order Docker after it.
+- name: Start Docker after the library mount
+  ansible.builtin.copy:
+    content: |
+      [Unit]
+      After={{ immich_library_mount_unit }}
+    dest: /etc/systemd/system/docker.service.d/immich-media.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd

@@ -56,10 +56,12 @@
     state: present
 
 # 2. Directory Setup
-# UPLOAD_LOCATION (/data), DB data and model-cache are all LOCAL bind mounts
-# under the parent folder: NFS-backed Postgres is unsupported by Immich, and
-# the QNAP /Photos export rejects writes from this host (run-761 evidence),
-# so the writable library must live on local disk. The NAS photo share is
+- name: Configure Immich library storage
+  ansible.builtin.include_tasks: storage.yaml
+
+# UPLOAD_LOCATION (/data) is a dedicated volume, see storage.yaml. DB data, thumbs
+# and model-cache are bind mounts under the parent folder on the root disk:
+# NFS-backed Postgres is unsupported by Immich. The NAS photo share is
 # mounted by docker itself as the photos-external NFS volume (see the compose
 # template), not host-side, so no mount point is created for it here.
 # The rendered docker-compose.yaml embeds the vaulted DB password, so neither
@@ -76,14 +78,8 @@
     owner: root
     group: "{{ docker_user }}"
 
-# PGDATA is enforced to the steady state of the pinned immich Postgres image,
-# verified by inspecting the image at this commit (sha256-pinned
-# ghcr.io/immich-app/postgres:14-vectorchord0.4.3): /etc/passwd defines
-# postgres as uid/gid 999 and the official docker-entrypoint.sh chowns PGDATA
-# to postgres and chmods it 00700. PostgreSQL refuses to run on a group- or
-# world-readable data directory, so the previous 1000:1000/0755 enforcement
-# fought the entrypoint on every container start. Managing the exact runtime
-# ownership/mode keeps this task converged (no later run flips PGDATA).
+# Holds the cluster in a folder named after its major version (e.g. 19/). The
+# image runs Postgres as uid/gid 999, which must own this folder.
 - name: Setup Immich database directory
   ansible.builtin.file:
     path: "{{ immich_database_folder }}"
@@ -100,16 +96,16 @@
     owner: "{{ docker_user }}"
     group: "{{ docker_user }}"
 
-- name: Setup Immich library directory
-  # Local UPLOAD_LOCATION (uploads, thumbs, encoded-video, profile). The
-  # server container runs as root (no user: mapping in compose), so this
-  # matches the parent-dir house pattern and root creates the subdirs.
+- name: Setup Immich thumbs and server cache directories
   ansible.builtin.file:
-    path: "{{ immich_library_folder }}"
+    path: "{{ item }}"
     state: directory
-    mode: '0750'
+    mode: '2750'
     owner: root
     group: "{{ docker_user }}"
+  loop:
+    - "{{ immich_thumbs_folder }}"
+    - "{{ immich_server_cache_folder }}"
 
 # Round-13 (2026-11-09): the read-only NAS photo share moved from a
 # host-side ansible.posix.mount + rprivate bind to a docker-local NFS
@@ -144,12 +140,15 @@
   notify:
     - Restart Immich
 
+# Waits so the restart handler cannot interrupt database migrations.
 - name: Run Immich docker-compose up
   become: false
   community.docker.docker_compose_v2:
     project_src: "{{ immich_parent_folder }}"
     state: present
     remove_orphans: true
+    wait: true
+    wait_timeout: 600
 
 # Round-13 residue cleanup (must run AFTER compose convergence): run-785-era
 # deploys persisted a host-side fstab mount of the NAS share at
@@ -275,14 +274,6 @@
     group: root
     mode: '0644'
   register: immich_retry_timer
-
-- name: Ensure the Docker drop-in directory exists
-  ansible.builtin.file:
-    path: /etc/systemd/system/docker.service.d
-    state: directory
-    owner: root
-    group: root
-    mode: '0755'
 
 - name: Run the retry whenever Docker starts
   ansible.builtin.copy:

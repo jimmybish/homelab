@@ -2,12 +2,11 @@
 # Managed by Ansible - roles/immich/templates/docker_compose.yaml.j2
 # Image pins and service shape mirror the official release compose:
 #   https://github.com/immich-app/immich/releases/latest/download/docker-compose.yml
-# DB data, model-cache and the writable library (/data, UPLOAD_LOCATION) are
-# LOCAL bind mounts: NFS-backed Postgres is unsupported by Immich, and the
-# QNAP /Photos export currently rejects all writes (run-761 evidence), so
-# UPLOAD_LOCATION lives on the photo host's local disk. The NAS photo share is
-# exposed read-only at /photos-external for Immich's EXTERNAL LIBRARY feature
-# only.
+# DB data, thumbs and model-cache are bind mounts on the root disk: NFS-backed
+# Postgres is unsupported by Immich. The rest of the writable library (/data,
+# UPLOAD_LOCATION) is a dedicated iSCSI volume mounted by the host. The NAS photo
+# share is exposed read-only at /photos-external for Immich's EXTERNAL LIBRARY
+# feature only.
 # The external mount is a docker-local NFS driver volume (house pattern,
 # matching roles/jellyfin's mytv/mymovies): the docker daemon mounts the
 # export itself (via the host NFS client from nfs-common, installed by the
@@ -26,6 +25,14 @@ services:
     image: {{ immich_server_image }}
     volumes:
       - {{ immich_library_folder }}:/data
+      - {{ immich_thumbs_folder }}:/data/thumbs
+      - {{ immich_server_cache_folder }}:/cache
+      - type: bind
+        source: {{ immich_library_sentinel }}
+        target: /run/immich-media-mounted
+        read_only: true
+        bind:
+          create_host_path: false
       - photos-external:/photos-external:ro
       - /etc/localtime:/etc/localtime:ro
     environment:
@@ -59,6 +66,7 @@ services:
     environment:
       TZ: {{ timezone }}
       IMMICH_ENV: production
+      MACHINE_LEARNING_MODEL_REVISION: {{ immich_ml_model_revision }}
     restart: unless-stopped
     healthcheck:
       disable: false
